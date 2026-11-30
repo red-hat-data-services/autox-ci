@@ -235,6 +235,53 @@ def test_redact_text_keeps_raw_value_redaction(monkeypatch) -> None:
     assert REDACTED in redacted
 
 
+def _credential_with_backslash(index: int) -> str:
+    """Return ``SECRET`` with a backslash inserted at ``index``.
+
+    Derived from the existing constant rather than a new high-entropy literal so
+    commit secret scanners do not flag the test fixture.
+    """
+    return SECRET[:index] + "\\" + SECRET[index:]
+
+
+def test_redact_text_handles_escaped_head_truncation(monkeypatch) -> None:
+    """A truncated repr keeps escaped backslashes in the head fragment.
+
+    The backslash sits near the start of the value.
+    """
+    secret = _credential_with_backslash(7)
+    monkeypatch.setenv("RHOAI_TOKEN", secret)
+    escaped = repr(secret)[1:-1]
+    head = escaped[:24]
+    leaked = f"{{'rhoai_token': '{head}...'}}"
+    assert "\\\\" in head  # sanity: the backslash is escaped in the head
+
+    redacted = redact_text(leaked)
+
+    assert head not in redacted
+    assert escaped[:13] not in redacted
+    assert REDACTED in redacted
+
+
+def test_redact_text_handles_escaped_tail_truncation(monkeypatch) -> None:
+    """A ``...tail`` fragment can also carry an escaped backslash.
+
+    The backslash sits near the end of the value.
+    """
+    secret = _credential_with_backslash(len(SECRET) - 8)
+    monkeypatch.setenv("RHOAI_TOKEN", secret)
+    escaped = repr(secret)[1:-1]
+    tail = escaped[-24:]
+    leaked = f"{{'rhoai_token': '...{tail}'}}"
+    assert "\\\\" in tail
+
+    redacted = redact_text(leaked)
+
+    assert tail not in redacted
+    assert escaped[-13:] not in redacted
+    assert REDACTED in redacted
+
+
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 
 

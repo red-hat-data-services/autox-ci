@@ -67,28 +67,54 @@ def _escaped_variants(secret: str) -> tuple[str, ...]:
     return tuple(variants)
 
 
+def _truncation_fragments(secret: str) -> tuple[str, ...]:
+    """Return truncation-sized prefixes and suffixes, longest first.
+
+    pytest truncates long reprs asymmetrically (``head...`` or ``...tail``), so
+    every leading/trailing fragment carrying at least ``MIN_PARTIAL_LENGTH``
+    characters is a candidate. Longest fragments come first so a longer match
+    wins over a shorter one.
+    """
+    if len(secret) <= MIN_PARTIAL_LENGTH:
+        return ()
+    prefixes = [
+        secret[:end]
+        for end in range(len(secret) - 1, MIN_PARTIAL_LENGTH - 1, -1)
+    ]
+    suffixes = [
+        secret[start:]
+        for start in range(1, len(secret) - MIN_PARTIAL_LENGTH + 1)
+    ]
+    return tuple(prefixes + suffixes)
+
+
 def _redact_secret(text: str, secret: str) -> str:
-    """Replace ``secret`` and any recognizable partial form of it in ``text``."""
+    """Replace ``secret``, its escaped forms, and recognizable fragments.
+
+    Escaped variants are applied per fragment too: a truncated ``repr`` of a
+    secret containing a backslash renders ``p@ss\\\\wor`` rather than the raw
+    fragment, so matching only the raw prefix/suffix would leak. The cheap
+    probes below also include escaped forms, so a raw 12-character prefix that
+    is absent only because it was escaped does not skip redaction.
+    """
     text = text.replace(secret, REDACTED)
     for variant in _escaped_variants(secret):
         text = text.replace(variant, REDACTED)
-    if len(secret) <= MIN_PARTIAL_LENGTH:
+
+    fragments = _truncation_fragments(secret)
+    if not fragments:
         return text
 
-    # pytest truncates long reprs asymmetrically (``head...``), so scrub every
-    # leading fragment that still carries at least ``MIN_PARTIAL_LENGTH`` chars.
-    if secret[:MIN_PARTIAL_LENGTH] in text:
-        for end in range(len(secret) - 1, MIN_PARTIAL_LENGTH - 1, -1):
-            fragment = secret[:end]
-            if fragment in text:
-                text = text.replace(fragment, REDACTED)
+    head = secret[:MIN_PARTIAL_LENGTH]
+    tail = secret[-MIN_PARTIAL_LENGTH:]
+    probes = (head, tail, *_escaped_variants(head), *_escaped_variants(tail))
+    if not any(probe in text for probe in probes):
+        return text
 
-    # Some tools keep a trailing fragment (``...tail``); scrub those too.
-    if secret[-MIN_PARTIAL_LENGTH:] in text:
-        for start in range(1, len(secret) - MIN_PARTIAL_LENGTH + 1):
-            fragment = secret[start:]
-            if fragment in text:
-                text = text.replace(fragment, REDACTED)
+    for fragment in fragments:
+        text = text.replace(fragment, REDACTED)
+        for variant in _escaped_variants(fragment):
+            text = text.replace(variant, REDACTED)
     return text
 
 
