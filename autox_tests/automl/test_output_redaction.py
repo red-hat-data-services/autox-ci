@@ -9,6 +9,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from autox_tests.lib.redaction import (
     REDACTED,
     SecretStr,
@@ -20,6 +22,11 @@ from autox_tests.lib.redaction import (
 )
 
 SECRET = "sha256~unit-test-secret-value"
+
+# Unit tests for the reporting layer, not cluster-backed functional scenarios.
+# The ``config`` marker keeps them out of ``run_tests.sh --suite automl``,
+# which selects ``-m "not config"`` for the functional suites.
+pytestmark = pytest.mark.config
 
 
 class _StubReport:
