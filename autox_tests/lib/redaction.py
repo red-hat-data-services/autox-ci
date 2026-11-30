@@ -125,6 +125,53 @@ def redact_text(text: str) -> str:
     return text
 
 
+def _redact_value(value: Any, seen: set[int]) -> Any:
+    """Return ``value`` with every credential-bearing string redacted.
+
+    Strings are immutable, so lists, tuples, and dicts are rebuilt when an
+    element changes. Nested terminal-repr objects are mutated in place and
+    returned as-is so their identity and structure (``reprcrash`` in
+    particular) survive for the terminal, JUnit, and xdist consumers.
+    """
+    if isinstance(value, str):
+        return redact_text(value)
+    if isinstance(value, list):
+        items = [_redact_value(item, seen) for item in value]
+        return value if all(new is old for new, old in zip(items, value)) else items
+    if isinstance(value, tuple):
+        items = [_redact_value(item, seen) for item in value]
+        if all(new is old for new, old in zip(items, value)):
+            return value
+        return tuple(items)
+    if isinstance(value, dict):
+        return {key: _redact_value(item, seen) for key, item in value.items()}
+    if _is_terminal_repr(value):
+        return _redact_repr_tree(value, seen)
+    # ``ReprFuncArgs`` values are already ``saferepr`` strings; never walk
+    # arbitrary user objects that happen to appear in a report.
+    return value
+
+
+def _is_terminal_repr(obj: Any) -> bool:
+    try:
+        from _pytest._code.code import TerminalRepr
+    except Exception:  # pragma: no cover - pytest is always importable here
+        return False
+    return isinstance(obj, TerminalRepr)
+
+
+def _redact_repr_tree(obj: Any, seen: set[int]) -> Any:
+    """Redact the string attributes of a pytest ``TerminalRepr`` tree in place."""
+    if id(obj) in seen:
+        return obj
+    seen.add(id(obj))
+    for attr, value in list(vars(obj).items()):
+        redacted = _redact_value(value, seen)
+        if redacted is not value:
+            setattr(obj, attr, redacted)
+    return obj
+
+
 def redact_report(report: Any) -> None:
     """Scrub credentials inside a pytest ``TestReport`` in place.
 
@@ -136,6 +183,12 @@ def redact_report(report: Any) -> None:
     Skipped reports store ``longrepr`` as a ``(path, lineno, reason)`` tuple that
     the JUnit writer and the ``-rs`` summary assert on, so only the reason is
     redacted there and the tuple shape is preserved.
+
+    Structured failure reprs are scrubbed field by field rather than replaced
+    with ``str(longrepr)``: the terminal short summary, ``--tb=line`` and the
+    JUnit ``message`` attribute all read ``longrepr.reprcrash`` directly and
+    degrade if it disappears. If an unknown field still carries a credential
+    after the walk, the rendered text is redacted as a leak-proof fallback.
     """
     longrepr = getattr(report, "longrepr", None)
     if (
@@ -147,8 +200,13 @@ def redact_report(report: Any) -> None:
         redacted_reason = redact_text(reason)
         if redacted_reason != reason:
             report.longrepr = (path, lineno, redacted_reason)
+    elif isinstance(longrepr, str):
+        redacted = redact_text(longrepr)
+        if redacted != longrepr:
+            report.longrepr = redacted
     elif longrepr is not None:
-        text = longrepr if isinstance(longrepr, str) else str(longrepr)
+        _redact_repr_tree(longrepr, set())
+        text = str(longrepr)
         redacted = redact_text(text)
         if redacted != text:
             report.longrepr = redacted

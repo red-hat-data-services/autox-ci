@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -334,6 +335,136 @@ def test_collection_error_redacted_in_terminal_and_junit(
     xml = junit.read_text(encoding="utf-8")
     assert secret not in xml, xml
     assert REDACTED in xml
+
+
+def test_redact_report_keeps_structured_crash_info() -> None:
+    """Redacting a failure repr must keep ``reprcrash`` intact.
+
+    The terminal short summary, ``--tb=line`` and the JUnit ``message``
+    attribute read ``longrepr.reprcrash`` directly, so replacing the repr with
+    a plain string degrades all three even though the credential is gone.
+    """
+    from _pytest._code.code import (
+        ReprEntry,
+        ReprExceptionInfo,
+        ReprFileLocation,
+        ReprFuncArgs,
+        ReprLocals,
+        ReprTraceback,
+    )
+
+    register_secret(SECRET)
+    message = f"AssertionError: boom {SECRET}"
+    entry = ReprEntry(
+        lines=[f"E   {message}"],
+        reprfuncargs=ReprFuncArgs([("token", repr(SECRET))]),
+        reprlocals=ReprLocals([f"token = '{SECRET}'"]),
+        reprfileloc=ReprFileLocation("test_x.py", 3, message),
+        style="long",
+    )
+    traceback = ReprTraceback(
+        reprentries=[entry], extraline=f"extra {SECRET}", style="long"
+    )
+    info = ReprExceptionInfo(
+        reprtraceback=traceback,
+        reprcrash=ReprFileLocation("test_x.py", 3, message),
+    )
+    info.addsection("Captured log call", f"token={SECRET}")
+    report = _StubReport(SECRET)
+    report.longrepr = info
+    report.sections = []
+
+    redact_report(report)
+
+    assert report.longrepr is info
+    assert info.reprcrash is not None
+    assert SECRET not in str(info)
+    assert SECRET not in info.reprcrash.message
+    assert info.reprcrash.message.startswith("AssertionError: boom ")
+    assert REDACTED in info.reprcrash.message
+
+
+def test_failure_summary_and_junit_keep_reprcrash(tmp_path: Path) -> None:
+    """A failing test's summary, ``--tb=line`` and JUnit stay concise."""
+    secret = "sha256~subprocess-failure-secret-4c1d"
+    test_file = tmp_path / "test_fail_secret.py"
+    test_file.write_text(
+        "import os\n\n\n"
+        "def test_fail():\n"
+        '    assert False, "boom " + os.environ["RHOAI_TOKEN"]\n',
+        encoding="utf-8",
+    )
+    junit = tmp_path / "junit.xml"
+    env = {**os.environ, "RHOAI_TOKEN": secret, "PYTHONPATH": str(_REPO_ROOT)}
+    env.pop("PYTEST_ADDOPTS", None)
+    env.pop("PYTEST_CURRENT_TEST", None)
+
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            test_file.name,
+            "-p",
+            "autox_tests.conftest",
+            "-q",
+            "-rf",
+            "--tb=line",
+            "-p",
+            "no:cacheprovider",
+            f"--junitxml={junit.name}",
+        ],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    combined = result.stdout + result.stderr
+    assert result.returncode != 0
+    assert secret not in combined, combined
+    summary_line = re.search(
+        r"FAILED .*test_fail_secret\.py::test_fail - (.*)", combined
+    )
+    assert summary_line is not None, combined
+    assert summary_line.group(1).startswith("AssertionError: boom")
+    # ``--tb=line`` renders one crash line, not the whole traceback.
+    assert "def test_fail():" not in combined
+
+    xml = junit.read_text(encoding="utf-8")
+    assert secret not in xml, xml
+    assert 'message="AssertionError: boom' in xml
+
+
+def test_redact_report_redacts_exception_chain() -> None:
+    """Every entry in an exception chain is scrubbed, chain shape intact."""
+    from _pytest._code.code import (
+        ExceptionChainRepr,
+        ReprFileLocation,
+        ReprTracebackNative,
+    )
+
+    register_secret(SECRET)
+    first_tb = ReprTracebackNative([f"Traceback token={SECRET}\n"])
+    first_crash = ReprFileLocation("test_x.py", 1, f"ValueError: {SECRET}")
+    second_tb = ReprTracebackNative([f"Traceback token={SECRET}\n"])
+    second_crash = ReprFileLocation("test_x.py", 2, f"RuntimeError: {SECRET}")
+    info = ExceptionChainRepr(
+        [(first_tb, first_crash, f"from {SECRET}"), (second_tb, second_crash, None)]
+    )
+    report = _StubReport(SECRET)
+    report.longrepr = info
+    report.sections = []
+
+    redact_report(report)
+
+    assert len(info.chain) == 2
+    assert info.chain[1][0] is second_tb
+    assert info.chain[1][1] is second_crash
+    assert info.reprcrash is second_crash
+    assert SECRET not in str(info)
+    assert SECRET not in info.chain[0][2]
 
 
 def test_restore_log_redaction_uninstalls_factory() -> None:
