@@ -120,7 +120,7 @@ cp autox_tests/.env.ml.example autox_tests/.env.ml
 | `RHOAI_KFP_URL` | Data Science Pipelines HTTP API URL |
 | `RHOAI_TOKEN` | Bearer token for KFP and Kubernetes API |
 | `RHOAI_PROJECT_NAME` | OpenShift namespace for pipeline runs |
-| `RHOAI_TRAIN_DATA_BUCKET` | S3 bucket containing training CSVs (passed to the pipeline as `train_data_bucket_name`) |
+| `RHOAI_TRAIN_DATA_BUCKET` | S3 bucket containing training datasets (passed to the pipeline as `train_data_bucket_name`) |
 | `RHOAI_TRAIN_S3_SECRET_NAME` | Kubernetes secret name with S3 credentials (passed to the pipeline as `train_data_secret_name`; default: `s3-connection`) |
 
 #### Corporate proxy
@@ -234,6 +234,9 @@ pytest autox_tests/automl/ -k "TC-A-1_regression" -v
 
 # User-provided test dataset scenarios (requires IR with test_data_bucket_name + test_data_file_key)
 AUTOML_FUNCTIONAL_TESTS_TAGS=user_test_data pytest autox_tests/automl/ -v
+
+# Parquet input scenarios
+./run_tests.sh --suite automl --env-file autox_tests/.env.ml -t parquet
 ```
 
 ### Test scenarios
@@ -245,10 +248,11 @@ AUTOML_FUNCTIONAL_TESTS_TAGS=user_test_data pytest autox_tests/automl/ -v
 | TC-A-1_regression | regression | housing pricing | `price` | 1 | smoke |
 | TC-A-2_binary_classification | binary | Titanic | `Survived` | 3 | smoke |
 | TC-A-3_multiclass | multiclass | car rental | `Action` | 2 | — |
-| TC-A-4_energy_regression | regression | UCI Energy Efficiency | `Heating.Load` | 5 | — |
-| TC-A-5_credit_default_binary | binary | UCI Credit Default | `default.payment.next.month` | 3 | — |
-| TC-A-6_wine_multiclass | multiclass | UCI Wine Quality (red+white) | `quality` | 1 | — |
+| TC-A-4_energy_regression | regression | UCI Energy Efficiency (Parquet, Zstd) | `Heating.Load` | 5 | parquet |
+| TC-A-5_credit_default_binary | binary | UCI Credit Default (Parquet, Gzip) | `default.payment.next.month` | 3 | parquet |
+| TC-A-6_wine_multiclass | multiclass | UCI Wine Quality (Parquet, Snappy) | `quality` | 1 | parquet |
 | TC-A-7_user_provided_test_data | binary | German credit (biased) train + test | `Risk` | 1 | user_test_data |
+| TC-A-8_user_test_data_parquet_train_csv_test | binary | German credit, uncompressed Parquet train and CSV test | `Risk` | 1 | parquet, user_test_data |
 | TC-NA-1_invalid_task_type | — | — | — | — | negative, validation |
 | TC-NA-2_invalid_top_n_zero | — | — | — | — | negative, validation |
 | TC-NA-3_label_column_absent | — | — | — | — | negative, data |
@@ -263,8 +267,9 @@ AUTOML_FUNCTIONAL_TESTS_TAGS=user_test_data pytest autox_tests/automl/ -v
 | ID | Frequency | Dataset | Tags |
 |---|---|---|---|
 | TC-B-1_timeseries_fruits_with_covariate | daily | fruits daily price (with covariate) | smoke, renamed_schema, covariate |
-| TC-B-2_timeseries_m4_hourly | hourly | M4 hourly subset | hourly, standard_schema |
+| TC-B-2_timeseries_m4_hourly | hourly | M4 hourly subset (Parquet, Zstd) | hourly, standard_schema, parquet |
 | TC-B-3_user_provided_test_data | daily | Poland COVID-19 cases train + test | user_test_data |
+| TC-B-5_user_test_data_csv_train_parquet_test | daily | Poland COVID-19 cases, CSV train and Parquet test (Snappy) | parquet, user_test_data |
 | TC-NB-1_invalid_target | — | — | negative, data |
 | TC-NB-2_invalid_prediction_length | — | — | negative, validation |
 | TC-NB-3_missing_s3_object | — | — | negative, storage |
@@ -292,9 +297,17 @@ These `user_test_data` scenarios require compiled AutoML pipeline IR that declar
 
 | Scenario | S3 key | Origin | Preparation |
 |---|---|---|---|
-| TC-A-4 | `functional-test/tabular/regression/energy_efficiency_regression.csv` | [UCI Energy Efficiency](https://archive.ics.uci.edu/dataset/242/energy+efficiency) — Tsanas & Xifara (2012) | Exported from the original `.xlsx`; columns renamed with dot notation: `X1`→`Relative.Compactness`, `Y1`→`Heating.Load`, etc. Target is `Heating.Load`; `Cooling.Load` is retained as a feature. Source file: `automl/data/regression/energy_efficiency_regression.xlsx`. |
-| TC-A-5 | `functional-test/tabular/classification_binary/credit_default_binary.csv` | [UCI Default of Credit Card Clients](https://archive.ics.uci.edu/dataset/350/default+of+credit+card+clients) — Yeh & Lien (2009) | Read with `header=1` to skip the secondary `X1…X24` header row present in the original XLS. Label column renamed from `default payment next month` (spaces) to `default.payment.next.month` (dots) to exercise the dot-style label path. Source file: `automl/data/regression/default of credit card clients.xls`. |
-| TC-A-6 | `functional-test/tabular/classification_multiclass/wine_quality_multiclass_limited_classes.csv` | [UCI Wine Quality](https://archive.ics.uci.edu/dataset/186/wine+quality) — Cortez et al. (2009) | Red (`winequality-red.csv`) and white (`winequality-white.csv`) files merged with `pd.concat`. Classes with fewer than 50 samples removed (`quality=3` with 30 rows, `quality=9` with 5 rows) to avoid NaN pseudo-labels during AutoGluon's stacking full-refit. Final dataset: 6,462 rows, classes 4–8. Source files: `automl/data/classification_multi/winequality-red.csv`, `automl/data/classification_multi/winequality-white.csv`. |
+| TC-A-4 | `functional-test/tabular/regression/energy_efficiency_regression_zstd.parquet` | [UCI Energy Efficiency](https://archive.ics.uci.edu/dataset/242/energy+efficiency) — Tsanas & Xifara (2012) | Exported from the original `.xlsx`; columns renamed with dot notation: `X1`→`Relative.Compactness`, `Y1`→`Heating.Load`, etc. Target is `Heating.Load`; `Cooling.Load` is retained as a feature. Source file: `automl/data/regression/energy_efficiency_regression.xlsx`. |
+| TC-A-5 | `functional-test/tabular/classification_binary/credit_default_binary_light_gzip.parquet` | [UCI Default of Credit Card Clients](https://archive.ics.uci.edu/dataset/350/default+of+credit+card+clients) — Yeh & Lien (2009) | Read with `header=1` to skip the secondary `X1…X24` header row present in the original XLS. Label column renamed from `default payment next month` (spaces) to `default.payment.next.month` (dots) to exercise the dot-style label path. Source file: `automl/data/regression/default of credit card clients.xls`. |
+| TC-A-6 | `functional-test/tabular/classification_multiclass/wine_quality_multiclass_limited_classes_light_snappy.parquet` | [UCI Wine Quality](https://archive.ics.uci.edu/dataset/186/wine+quality) — Cortez et al. (2009) | Red (`winequality-red.csv`) and white (`winequality-white.csv`) files merged with `pd.concat`. Classes with fewer than 50 samples removed (`quality=3` with 30 rows, `quality=9` with 5 rows) to avoid NaN pseudo-labels during AutoGluon's stacking full-refit. Final dataset: 6,462 rows, classes 4–8. Source files: `automl/data/classification_multi/winequality-red.csv`, `automl/data/classification_multi/winequality-white.csv`. |
+
+#### Parquet datasets
+
+The `parquet` scenarios require AutoML pipelines with Parquet support
+([pipelines-components#383](https://github.com/opendatahub-io/pipelines-components/pull/383)).
+The fixtures in `automl/data/` cover Snappy, Gzip, Zstd, and uncompressed Parquet. The M4 fixture
+stores a typed timestamp column. The mixed-format scenarios check the exported test set against the
+user-provided input.
 
 #### `inference_sample` format
 
@@ -341,7 +354,7 @@ The field is optional. The two `bad_credentials` scenarios leave it unset on pur
 
 #### `missing_object_keys` (negative scenarios)
 
-S3 keys whose *absence* is the injected fault. Dataset setup uses only scenarios selected for execution after tag filters, pytest `-k`, `-m`, and test paths are applied. Before the first run is submitted, the session fixture uploads their required training and user-test files once per S3 key and then verifies with `head_object` that every required key exists and every `missing_object_keys` entry does not. Intentionally absent keys are never uploaded. For example, `-k "TC-A-2"` uploads only `titanic.csv` with the default configs. A fixture that never reached the bucket fails at setup with a clear message instead of surfacing twenty minutes later as a `NoSuchKey` that reads like a product bug. Uploads fail when a required key has no matching local CSV. Uploaded datasets are deleted at session teardown, including after setup or test failures. Dataset cleanup is unconditional; `AUTOML_FUNCTIONAL_TEST_KEEP_ARTIFACTS` only controls generated pipeline artifacts.
+S3 keys whose *absence* is the injected fault. Dataset setup uses only scenarios selected for execution after tag filters, pytest `-k`, `-m`, and test paths are applied. Before the first run is submitted, the session fixture uploads their required training and user-test files once per S3 key and then verifies with `head_object` that every required key exists and every `missing_object_keys` entry does not. Intentionally absent keys are never uploaded. For example, `-k "TC-A-2"` uploads only `titanic.csv` with the default configs. A fixture that never reached the bucket fails at setup with a clear message instead of surfacing twenty minutes later as a `NoSuchKey` that reads like a product bug. Uploads fail when a required key has no matching local CSV or Parquet file. Uploaded datasets are deleted at session teardown, including after setup or test failures. Dataset cleanup is unconditional; `AUTOML_FUNCTIONAL_TEST_KEEP_ARTIFACTS` only controls generated pipeline artifacts.
 
 ### Pass criteria
 
@@ -351,7 +364,7 @@ S3 keys whose *absence* is the injected fault. Dataset setup uses only scenarios
 - Primary metric present (`r2` for regression, `accuracy` for classification, `MASE` for time series)
 - Leaderboard HTML artifact exists in S3
 - Sampled test dataset artifact exists in S3 as Parquet or CSV
-- User-provided test scenarios (`user_test_data` tag): `sampled_test_dataset` matches the external CSV row count rather than a default 80/20 holdout
+- User-provided test scenarios (`user_test_data` tag): `sampled_test_dataset` matches the external dataset row count rather than a default 80/20 holdout
 - When `run_notebook: true`, a selected predictor notebook completes in a Kubernetes Job
 - *(when `deploy: true`)* InferenceService becomes Ready and returns non-empty predictions
 

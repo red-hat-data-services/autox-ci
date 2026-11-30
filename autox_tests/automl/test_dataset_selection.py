@@ -3,6 +3,8 @@
 import json
 from pathlib import Path
 
+import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
 
 from autox_tests.automl.configs.configs import get_dataset_key_expectations
@@ -18,6 +20,19 @@ _CREDIT_TRAIN = _TABULAR + "classification_binary/german_credit_data_biased_trai
 _CREDIT_TEST = _TABULAR + "classification_binary/german_credit_data_biased_test.csv"
 _CASES_TRAIN = _TIMESERIES + "poland_daily_cases_03_03_2021.csv"
 _CASES_TEST = _TIMESERIES + "poland_daily_cases_03_04-28_2021.csv"
+_ENERGY_PARQUET = _TABULAR + "regression/energy_efficiency_regression_zstd.parquet"
+_CREDIT_DEFAULT_PARQUET = (
+    _TABULAR + "classification_binary/credit_default_binary_light_gzip.parquet"
+)
+_WINE_PARQUET = (
+    _TABULAR
+    + "classification_multiclass/wine_quality_multiclass_limited_classes_light_snappy.parquet"
+)
+_CREDIT_TRAIN_PARQUET = (
+    _TABULAR + "classification_binary/german_credit_data_biased_train_uncompressed.parquet"
+)
+_M4_PARQUET = _TIMESERIES + "m4_hourly_subset_train_ultra_light_zstd.parquet"
+_CASES_TEST_PARQUET = _TIMESERIES + "poland_daily_cases_03_04-28_2021_snappy.parquet"
 
 
 @pytest.mark.parametrize(
@@ -27,15 +42,14 @@ _CASES_TEST = _TIMESERIES + "poland_daily_cases_03_04-28_2021.csv"
             [], "",
             [
                 _TITANIC, _HOUSING, _CREDIT_TRAIN, _CREDIT_TEST,
-                _TABULAR + "classification_binary/credit_default_binary_light.csv",
                 _TABULAR + "classification_binary/german_credit_data_biased_test_missing_features.csv",
                 _TABULAR + "classification_multiclass/car_rental_training_data_light.csv",
-                _TABULAR + "classification_multiclass/wine_quality_multiclass_limited_classes_light.csv",
-                _TABULAR + "regression/energy_efficiency_regression.csv",
                 _TIMESERIES + "fruits_daily_price.csv",
                 _TIMESERIES + "m4_hourly_subset_train_ultra_light.csv",
                 _CASES_TRAIN, _CASES_TEST,
                 _TIMESERIES + "demand_single_item.csv",
+                _ENERGY_PARQUET, _CREDIT_DEFAULT_PARQUET, _WINE_PARQUET,
+                _CREDIT_TRAIN_PARQUET, _M4_PARQUET, _CASES_TEST_PARQUET,
             ],
             [
                 "functional-test/neg/tc-na-4/does-not-exist-00000000.csv",
@@ -43,7 +57,7 @@ _CASES_TEST = _TIMESERIES + "poland_daily_cases_03_04-28_2021.csv"
                 "functional-test/neg/tc-nb-3/does-not-exist-00000000.csv",
                 "functional-test/neg/tc-nb-6/does-not-exist-user-test.csv",
             ],
-            27,
+            29,
         ),
         (
             [], "smoke",
@@ -53,6 +67,15 @@ _CASES_TEST = _TIMESERIES + "poland_daily_cases_03_04-28_2021.csv"
                 _TIMESERIES + "demand_single_item.csv",
             ],
             [], 5,
+        ),
+        (
+            ["-m", "positive"], "parquet",
+            [
+                _ENERGY_PARQUET, _CREDIT_DEFAULT_PARQUET, _WINE_PARQUET,
+                _CREDIT_TRAIN_PARQUET, _CREDIT_TEST,
+                _M4_PARQUET, _CASES_TRAIN, _CASES_TEST_PARQUET,
+            ],
+            [], 6,
         ),
         (["-k", "TC-A-2"], "", [_TITANIC], [], 1),
         (["-k", "TC-A-2"], "smoke", [_TITANIC], [], 1),
@@ -74,11 +97,12 @@ _CASES_TEST = _TIMESERIES + "poland_daily_cases_03_04-28_2021.csv"
             ["-m", "timeseries and positive"], "",
             [
                 _TIMESERIES + "fruits_daily_price.csv",
-                _TIMESERIES + "m4_hourly_subset_train_ultra_light.csv",
+                _M4_PARQUET,
                 _CASES_TRAIN, _CASES_TEST,
                 _TIMESERIES + "demand_single_item.csv",
+                _CASES_TEST_PARQUET,
             ],
-            [], 4,
+            [], 5,
         ),
         (
             ["-k", "TC-A-2 or TC-B-3", "-m", "timeseries and positive"],
@@ -94,7 +118,7 @@ _CASES_TEST = _TIMESERIES + "poland_daily_cases_03_04-28_2021.csv"
         (["-k", "nonexistent_scenario"], "", [], [], 0),
     ],
     ids=[
-        "no-filters", "tags-without-keyword",
+        "no-filters", "tags-without-keyword", "parquet-tag",
         "keyword", "tags-and-keyword", "user-test-data",
         "shared-dataset", "missing-objects", "markers", "keyword-and-markers",
         "keyword-and-markers-empty", "tags-keyword-and-markers", "test-path",
@@ -187,6 +211,11 @@ def test_dataset_setup_follows_pytest_selection(
     assert calls["uploads"] == sorted(required)
     assert calls["heads"] == sorted(required) + sorted(absent)
     assert calls["deletes"] == calls["uploads"]
+
+
+def test_m4_parquet_fixture_has_typed_timestamp():
+    path = Path(__file__).parent / "data" / "timeseries" / Path(_M4_PARQUET).name
+    assert pa.types.is_timestamp(pq.read_schema(path).field("timestamp").type)
 
 
 def test_empty_scenario_list_requires_no_datasets():
