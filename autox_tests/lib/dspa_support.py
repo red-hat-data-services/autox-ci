@@ -5,9 +5,12 @@ from __future__ import annotations
 import logging
 import os
 import time
+
 from collections.abc import Callable
 from typing import Any
 from urllib.parse import urlparse
+
+from autox_tests.lib.test_logging import record_endpoint
 
 from kubernetes import client, config
 from kubernetes.client.rest import ApiException
@@ -401,12 +404,26 @@ def verify_kfp_api_health(
 
     while time.monotonic() < deadline:
         try:
+            request_started = time.monotonic()
             resp = requests.get(endpoint, verify=verify_ssl, timeout=10)
+            record_endpoint(
+                method="GET",
+                url=endpoint,
+                duration_ms=(time.monotonic() - request_started) * 1000,
+                status_code=resp.status_code,
+                service_name="Kubeflow Pipelines API",
+            )
             if resp.status_code == 200:
                 logger.info("KFP API health check passed: %s", endpoint)
                 return True
             logger.debug("KFP API returned status %d (retrying)", resp.status_code)
         except requests.exceptions.RequestException as e:
+            record_endpoint(
+                method="GET",
+                url=endpoint,
+                duration_ms=(time.monotonic() - request_started) * 1000,
+                service_name="Kubeflow Pipelines API",
+            )
             logger.debug("KFP API health check failed: %s (retrying)", e)
         time.sleep(2)
 

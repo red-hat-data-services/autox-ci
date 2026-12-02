@@ -1,0 +1,80 @@
+"""Shared assertions for the AutoX logging artifact contract."""
+
+import json
+
+
+def verify_logging_artifacts(pytester, tmp_path) -> None:
+    log_dir = tmp_path / "autox-logs"
+    pytester._monkeypatch.setenv("RHOAI_TOKEN", "super-secret-token-value")
+    pytester.makepyfile(
+        """
+        import logging
+
+        from autox_tests.lib.test_logging import record_endpoint
+
+        def test_passed():
+            logging.info("token=super-secret-token-value")
+            record_endpoint(
+                method="GET",
+                url="https://example.test/api?token=super-secret-token-value",
+                duration_ms=12.5,
+                status_code=200,
+                service_name="example",
+            )
+
+        def test_failed():
+            assert False, "expected failure"
+        """
+    )
+
+    result = pytester.runpytest_subprocess(
+        "-p", "autox_tests.lib.test_logging", "--autox-log-dir", str(log_dir)
+    )
+
+    assert result.ret == 1
+    summary = json.loads((log_dir / "summary.json").read_text())
+    assert summary["counts"] == {"passed": 1, "failed": 1, "skipped": 0}
+    assert len(summary["tests"]) == 2
+
+    test_dirs = sorted((log_dir / "tests").iterdir())
+    assert len(test_dirs) == 2
+    for test_dir in test_dirs:
+        run_log = test_dir / "attempt-001" / "run.log"
+        run_text = run_log.read_text()
+        assert "RUN_START" in run_text
+        assert "STAGE_SETUP" in run_text
+        assert "STAGE_CALL" in run_text
+        assert "STAGE_TEARDOWN" in run_text
+        assert "RUN_END" in run_text
+
+    failed_dir = next(path for path in test_dirs if "test_failed" in path.name)
+    error_log = failed_dir / "attempt-001" / "error.log"
+    error_text = error_log.read_text()
+    assert error_text.count("Attempt: 1") == 1
+    assert error_text.count("expected failure") == 2
+
+    instrumentation = (log_dir / "instrumentation.jsonl").read_text()
+    assert '"url": "https://example.test/api"' in instrumentation
+    assert "super-secret-token-value" not in instrumentation
+    passed_dir = next(path for path in test_dirs if "test_passed" in path.name)
+    passed_run_log = passed_dir / "attempt-001" / "run.log"
+    assert "super-secret-token-value" not in passed_run_log.read_text()
+    assert "token=***REDACTED***" in passed_run_log.read_text()
+
+
+def verify_retry_layout(tmp_path) -> None:
+    from autox_tests.lib.test_logging import AutoXTestLogManager
+
+    manager = AutoXTestLogManager(tmp_path)
+    first = manager.start_attempt("autox_tests/example.py::test_retry")
+    manager.end_attempt()
+    second = manager.start_attempt("autox_tests/example.py::test_retry")
+    manager.end_attempt()
+    manager.close()
+
+    assert first.number == 1
+    assert second.number == 2
+    assert (first.path / "run.log").is_file()
+    assert (second.path / "run.log").is_file()
+    summary = json.loads((tmp_path / "summary.json").read_text())
+    assert summary["retried_tests"] == 1

@@ -3,6 +3,8 @@
 import logging
 import os
 
+from autox_tests.lib.test_logging import record_service_endpoint, record_service_version
+
 logger = logging.getLogger(__name__)
 
 
@@ -37,6 +39,8 @@ def make_s3_client(config):
     except ImportError:
         logger.info("Skipping S3 client creation due to missing 'boto3' package.")
         return None
+    record_service_version("boto3", boto3.__version__)
+    record_service_endpoint("Amazon S3", config["s3_endpoint"])
     verify_ssl = os.environ.get("S3_SSL_VERIFY", "true").strip().lower()
     verify_ssl = verify_ssl not in ("0", "false", "no")
     return boto3.client(
