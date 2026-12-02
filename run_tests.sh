@@ -88,7 +88,7 @@ EOF
 SUITE=""
 ENV_FILES=()
 DRY_RUN=false
-LOG_DIR="${AUTOX_TEST_LOG_DIR:-}"
+LOG_DIR_FLAG=""
 MARKER_EXPR=""
 TESTS_TAGS=""
 TABULAR_PIPELINE=""
@@ -145,7 +145,7 @@ while [[ $# -gt 0 ]]; do
             shift
             ;;
         --log-dir)
-            LOG_DIR="$2"
+            LOG_DIR_FLAG="$2"
             shift 2
             ;;
         --)
@@ -191,6 +191,12 @@ if [[ ${#ENV_FILES[@]} -gt 0 ]]; then
         source "$ENV_FILE"
         set +a
     done
+fi
+
+if [[ -n "$LOG_DIR_FLAG" ]]; then
+    LOG_DIR="$LOG_DIR_FLAG"
+else
+    LOG_DIR="${AUTOX_TEST_LOG_DIR:-}"
 fi
 
 # ── DSPA auto-setup (default when RHOAI_KFP_URL is unset in .env) ───────────

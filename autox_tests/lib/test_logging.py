@@ -47,6 +47,17 @@ class _AttemptLogHandler(logging.Handler):
             self.handleError(record)
 
 
+class _UTCFormatter(logging.Formatter):
+    """Format application log records with the same UTC clock as lifecycle events."""
+
+    def formatTime(
+        self, record: logging.LogRecord, datefmt: str | None = None
+    ) -> str:
+        return datetime.fromtimestamp(record.created, UTC).isoformat(
+            timespec="milliseconds"
+        )
+
+
 class AutoXTestLogManager:
     """Create and retain test logs in a stable artifact directory."""
 
@@ -84,7 +95,7 @@ class AutoXTestLogManager:
         )
         handler = _AttemptLogHandler(path / "run.log")
         handler.setFormatter(
-            logging.Formatter("%(asctime)s.%(msecs)03d [%(levelname)s] %(message)s")
+            _UTCFormatter("%(asctime)s [%(levelname)s] %(message)s")
         )
         root_logger = logging.getLogger()
         self._previous_root_level = root_logger.level
@@ -139,12 +150,11 @@ class AutoXTestLogManager:
             f"STAGE_{report.when.upper()} outcome={outcome} "
             f"duration_seconds={report.duration:.3f}"
         )
-        if report.when == "call":
-            for section_name, content in getattr(report, "sections", []):
-                if content:
-                    self._log_current(
-                        f"CAPTURED OUTPUT ({section_name})\n{content.rstrip()}"
-                    )
+        for section_name, content in getattr(report, "sections", []):
+            if content:
+                self._log_current(
+                    f"CAPTURED OUTPUT ({section_name})\n{content.rstrip()}"
+                )
         if outcome in {"failed", "error"}:
             details = _format_longrepr(report.longrepr)
             _append_text(
@@ -156,6 +166,8 @@ class AutoXTestLogManager:
                 f"Duration seconds: {report.duration:.3f}\n"
                 f"Error:\n{details}\n\n",
             )
+        if report.when == "teardown":
+            self.end_attempt()
 
     def record_service_version(
         self, service_name: str, version: Any, *, test_id: str | None = None
@@ -314,8 +326,15 @@ def _safe_scalar(value: Any) -> str:
 def normalize_url(url: str) -> str:
     """Return a credential-free URL without query parameters."""
     parsed = urlsplit(str(url))
+    hostname = parsed.hostname or ""
+    authority = f"[{hostname}]" if ":" in hostname else hostname
+    try:
+        if parsed.port is not None:
+            authority = f"{authority}:{parsed.port}"
+    except ValueError:
+        return f"{parsed.scheme.lower()}://***REDACTED***"
     return urlunsplit(
-        (parsed.scheme.lower(), parsed.netloc.lower(), parsed.path, "", "")
+        (parsed.scheme.lower(), authority, parsed.path, "", "")
     )
 
 
@@ -430,12 +449,25 @@ def pytest_runtest_logstart(
     nodeid: str, location: tuple[str, int | None, str]
 ) -> None:
     if _active_manager:
+        _active_manager.start_attempt(nodeid)
         _active_manager.log_test_start(nodeid)
 
 
 def pytest_runtest_logreport(report: pytest.TestReport) -> None:
     if _active_manager:
         _active_manager.record_stage_report(report)
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_setup(item: pytest.Item) -> Generator[None, None, None]:
+    manager = _manager(item.config)
+    if manager is not None and (
+        manager.current_attempt is None
+        or manager.current_attempt.nodeid != item.nodeid
+    ):
+        manager.start_attempt(item.nodeid)
+        manager.log_test_start(item.nodeid)
+    yield
 
 
 @pytest.hookimpl(hookwrapper=True)
@@ -446,10 +478,13 @@ def pytest_runtest_protocol(
     if manager is None:
         yield
         return
-    manager.start_attempt(item.nodeid)
     try:
         yield
     finally:
-        manager.end_attempt()
+        if (
+            manager.current_attempt is not None
+            and manager.current_attempt.nodeid == item.nodeid
+        ):
+            manager.end_attempt()
 
 

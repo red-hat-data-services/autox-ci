@@ -10,14 +10,35 @@ def verify_logging_artifacts(pytester, tmp_path) -> None:
         """
         import logging
 
+        import pytest
+
         from autox_tests.lib.test_logging import record_endpoint
 
-        def test_passed():
+        @pytest.fixture
+        def teardown_output():
+            yield
+            print("teardown diagnostic")
+
+        def test_passed(teardown_output):
             logging.info("token=super-secret-token-value")
             record_endpoint(
                 method="GET",
                 url="https://example.test/api?token=super-secret-token-value",
                 duration_ms=12.5,
+                status_code=200,
+                service_name="example",
+            )
+            record_endpoint(
+                method="GET",
+                url="https://user:secret-password@example.test/path?token=value",
+                duration_ms=15.0,
+                status_code=200,
+                service_name="example",
+            )
+            record_endpoint(
+                method="GET",
+                url="https://user:secret-password@[2001:db8::1]:8443/path",
+                duration_ms=20.0,
                 status_code=200,
                 service_name="example",
             )
@@ -55,11 +76,50 @@ def verify_logging_artifacts(pytester, tmp_path) -> None:
 
     instrumentation = (log_dir / "instrumentation.jsonl").read_text()
     assert '"url": "https://example.test/api"' in instrumentation
+    assert '"url": "https://example.test/path"' in instrumentation
+    assert '"url": "https://[2001:db8::1]:8443/path"' in instrumentation
+    assert "secret-password" not in instrumentation
     assert "super-secret-token-value" not in instrumentation
     passed_dir = next(path for path in test_dirs if "test_passed" in path.name)
     passed_run_log = passed_dir / "attempt-001" / "run.log"
-    assert "super-secret-token-value" not in passed_run_log.read_text()
-    assert "token=***REDACTED***" in passed_run_log.read_text()
+    passed_run_text = passed_run_log.read_text()
+    assert "teardown diagnostic" in passed_run_text
+    assert "super-secret-token-value" not in passed_run_text
+    assert "token=***REDACTED***" in passed_run_text
+    assert "+00:00 [INFO]" in passed_run_text
+
+
+def verify_protocol_retries(pytester, tmp_path) -> None:
+    log_dir = tmp_path / "autox-retry-logs"
+    pytester.makepyfile(
+        retry_plugin="""
+        def pytest_runtest_protocol(item, nextitem):
+            from _pytest.runner import runtestprotocol
+
+            runtestprotocol(item, nextitem=nextitem)
+            runtestprotocol(item, nextitem=nextitem)
+            return True
+        """
+    )
+    pytester.makepyfile(
+        """
+        def test_retry():
+            assert True
+        """
+    )
+
+    result = pytester.runpytest_subprocess(
+        "-p", "autox_tests.lib.test_logging", "-p", "retry_plugin",
+        "--autox-log-dir", str(log_dir),
+    )
+
+    assert result.ret == 0
+    summary = json.loads((log_dir / "summary.json").read_text())
+    assert summary["counts"] == {"passed": 1, "failed": 0, "skipped": 0}
+    assert summary["retried_tests"] == 1
+    assert summary["tests"][0]["attempts"] == 2
+    assert any((log_dir / "tests").glob("*/attempt-001/run.log"))
+    assert any((log_dir / "tests").glob("*/attempt-002/run.log"))
 
 
 def verify_retry_layout(tmp_path) -> None:
