@@ -57,6 +57,9 @@ Git ignores the filled-in `.env.ml` and `.env.rag` files; the `.example` templat
 
 Everything after `--` is forwarded to pytest.
 
+Suite runs exclude `config`-marked configuration/unit tests by default
+(`-m "not config"`); pass a marker expression that selects `config` to run them.
+
 ### Examples
 
 ```bash
@@ -84,6 +87,7 @@ Everything after `--` is forwarded to pytest.
 | `negative` | Scenarios expected to fail |
 | `integration` | Integration tests hitting a live cluster |
 | `openshift_ai` | RHOAI-specific scenarios |
+| `config` | Configuration, pipeline-argument, and reporting unit tests |
 
 Combine markers with `and` / `or` / `not` in the marker expression:
 
