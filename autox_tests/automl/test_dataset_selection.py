@@ -33,6 +33,7 @@ _CREDIT_TRAIN_PARQUET = (
 )
 _M4_PARQUET = _TIMESERIES + "m4_hourly_subset_train_ultra_light_zstd.parquet"
 _CASES_TEST_PARQUET = _TIMESERIES + "poland_daily_cases_03_04-28_2021_snappy.parquet"
+_DEMAND_SINGLE_ITEM = _TIMESERIES + "demand_single_item.csv"
 _DAILY_GAPS = _TIMESERIES + "daily_panel_with_gaps.csv"
 _DAILY_2D_SELECTION = _TIMESERIES + "daily_panel_with_2d_selection.csv"
 
@@ -49,7 +50,7 @@ _DAILY_2D_SELECTION = _TIMESERIES + "daily_panel_with_2d_selection.csv"
                 _TIMESERIES + "fruits_daily_price.csv",
                 _TIMESERIES + "m4_hourly_subset_train_ultra_light.csv",
                 _CASES_TRAIN, _CASES_TEST,
-                _TIMESERIES + "demand_single_item.csv",
+                _DEMAND_SINGLE_ITEM,
                 _ENERGY_PARQUET, _CREDIT_DEFAULT_PARQUET, _WINE_PARQUET,
                 _CREDIT_TRAIN_PARQUET, _M4_PARQUET, _CASES_TEST_PARQUET,
                 _DAILY_GAPS, _DAILY_2D_SELECTION,
@@ -67,7 +68,7 @@ _DAILY_2D_SELECTION = _TIMESERIES + "daily_panel_with_2d_selection.csv"
             [
                 _TITANIC, _HOUSING,
                 _TIMESERIES + "fruits_daily_price.csv",
-                _TIMESERIES + "demand_single_item.csv",
+                _DEMAND_SINGLE_ITEM,
             ],
             [], 5,
         ),
@@ -104,7 +105,7 @@ _DAILY_2D_SELECTION = _TIMESERIES + "daily_panel_with_2d_selection.csv"
                 _TIMESERIES + "fruits_daily_price.csv",
                 _M4_PARQUET,
                 _CASES_TRAIN, _CASES_TEST,
-                _TIMESERIES + "demand_single_item.csv",
+                _DEMAND_SINGLE_ITEM,
                 _CASES_TEST_PARQUET,
                 _DAILY_GAPS, _DAILY_2D_SELECTION,
             ],

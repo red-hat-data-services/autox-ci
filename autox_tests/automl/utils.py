@@ -323,20 +323,26 @@ def assert_timeseries_training_frequency(
 ) -> None:
     """Check both training stages from the execution that produced the model."""
     execution_prefix, separator, _ = model_metrics_key.rpartition("/models_artifact/")
+
     assert separator, (
         f"Cannot locate the training status from model metrics at {model_metrics_key}"
     )
+
     status_key = f"{execution_prefix}/component_status/component_status.json"
     status = read_s3_json(s3_client, bucket, status_key)
     location = f"s3://{bucket}/{status_key}"
+
     assert status is not None, f"Could not read training status at {location}"
+
     stages = {stage["id"]: stage for stage in status.get("stages", [])}
 
     for stage_id in ("model_selection", "refit_and_evaluate"):
         stage = stages.get(stage_id, {})
+
         assert stage.get("status", {}).get("state") == "completed", (
             f"Expected {stage_id} to be completed in {location}, found {stage}"
         )
+
         metrics = stage.get("metrics", {})
         for name, expected in (
             ("freq", expected_freq),
