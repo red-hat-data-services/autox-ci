@@ -313,6 +313,42 @@ def assert_experiment_notebook_artifact(
     return notebook_key
 
 
+def assert_timeseries_training_frequency(
+    s3_client,
+    bucket: str,
+    model_metrics_key: str,
+    *,
+    expected_freq: str | None,
+    expected_frequency_source: str | None,
+) -> None:
+    """Check both training stages from the execution that produced the model."""
+    execution_prefix, separator, _ = model_metrics_key.rpartition("/models_artifact/")
+    assert separator, (
+        f"Cannot locate the training status from model metrics at {model_metrics_key}"
+    )
+    status_key = f"{execution_prefix}/component_status/component_status.json"
+    status = read_s3_json(s3_client, bucket, status_key)
+    location = f"s3://{bucket}/{status_key}"
+    assert status is not None, f"Could not read training status at {location}"
+    stages = {stage["id"]: stage for stage in status.get("stages", [])}
+
+    for stage_id in ("model_selection", "refit_and_evaluate"):
+        stage = stages.get(stage_id, {})
+        assert stage.get("status", {}).get("state") == "completed", (
+            f"Expected {stage_id} to be completed in {location}, found {stage}"
+        )
+        metrics = stage.get("metrics", {})
+        for name, expected in (
+            ("freq", expected_freq),
+            ("frequency_source", expected_frequency_source),
+        ):
+            if expected is not None:
+                assert metrics.get(name) == expected, (
+                    f"{stage_id} in {location}: expected {name}={expected!r}, "
+                    f"found {metrics.get(name)!r}"
+                )
+
+
 def assert_sampled_test_dataset(
     s3_client,
     bucket: str,
@@ -322,7 +358,7 @@ def assert_sampled_test_dataset(
     expected_rows: int | None = None,
     must_contain: str | None = None,
 ) -> None:
-    """Assert the data-loader test artifact matches user-provided test data.
+    """Check the data-loader test artifact against scenario expectations.
 
     Row count distinguishes user test data from the default holdout. Optional
     ``must_contain`` checks parsed values for a distinctive substring that cannot

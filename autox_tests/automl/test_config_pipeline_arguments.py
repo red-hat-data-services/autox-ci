@@ -1,5 +1,6 @@
 """Local tests for AutoML scenario config loading and artifact validation."""
 
+import json
 from datetime import datetime, timedelta
 from io import BytesIO
 
@@ -15,6 +16,7 @@ from autox_tests.automl.configs.configs import (
 from autox_tests.automl import utils
 from autox_tests.automl.utils import (
     assert_sampled_test_dataset,
+    assert_timeseries_training_frequency,
     find_test_dataset_artifact,
 )
 
@@ -72,8 +74,67 @@ def test_timeseries_user_test_scenario_wires_test_data_args() -> None:
     assert args["timestamp_column"] == "date"
     assert args["known_covariates_names"] == []
     assert args["prediction_length"] == 7
+    assert "freq" not in args
     assert cfg.expected_test_dataset_rows == 25
     assert cfg.expected_test_dataset_contains == "2021-03-28"
+
+
+def test_only_explicit_frequency_scenario_wires_freq_arg() -> None:
+    configs = {c.id: c for c in get_timeseries_configs_for_run("positive")}
+    auto = configs["TC-B-6_timeseries_gaps_auto_frequency"]
+    explicit = configs["TC-B-7_timeseries_gaps_explicit_frequency"]
+    from_full_training = configs["TC-B-8_timeseries_frequency_from_full_training"]
+
+    assert "freq" not in auto.get_pipeline_arguments(_BASE)
+    assert explicit.get_pipeline_arguments(_BASE)["freq"] == "D"
+    assert "freq" not in from_full_training.get_pipeline_arguments(_BASE)
+
+
+@pytest.mark.parametrize(
+    ("bad_stage", "bad_metric"),
+    [(None, None), ("model_selection", "freq"), ("refit_and_evaluate", "frequency_source")],
+)
+def test_assert_timeseries_training_frequency_checks_both_stages(
+    bad_stage: str | None, bad_metric: str | None
+) -> None:
+    status = {
+        "stages": [
+            {
+                "id": stage,
+                "status": {"state": "completed"},
+                "metrics": {
+                    "freq": "2D" if (stage, "freq") == (bad_stage, bad_metric) else "D",
+                    "frequency_source": (
+                        "inferred"
+                        if (stage, "frequency_source") == (bad_stage, bad_metric)
+                        else "gaps"
+                    ),
+                },
+            }
+            for stage in ("model_selection", "refit_and_evaluate")
+        ]
+    }
+
+    class _FakeS3:
+        def get_object(self, Bucket, Key):  # noqa: N803
+            assert Bucket == "b"
+            assert Key == "run/training/execution/component_status/component_status.json"
+            return {"Body": BytesIO(json.dumps(status).encode("utf-8"))}
+
+    args = (
+        _FakeS3(),
+        "b",
+        "run/training/execution/models_artifact/Naive_FULL/metrics/metrics.json",
+    )
+    if bad_stage is None:
+        assert_timeseries_training_frequency(
+            *args, expected_freq="D", expected_frequency_source="gaps"
+        )
+    else:
+        with pytest.raises(AssertionError, match=rf"{bad_stage}.*{bad_metric}"):
+            assert_timeseries_training_frequency(
+                *args, expected_freq="D", expected_frequency_source="gaps"
+            )
 
 
 def test_user_test_keys_are_included_for_s3_upload() -> None:
