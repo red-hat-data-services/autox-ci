@@ -497,5 +497,3 @@ def pytest_runtest_protocol(
             and manager.current_attempt.nodeid == item.nodeid
         ):
             manager.end_attempt()
-
-

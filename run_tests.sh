@@ -12,7 +12,8 @@ Run tests via uv + pytest with automatic dependency installation, optional
 
 Arguments:
   MARKER_EXPR              Pytest marker expression (e.g. "positive", "negative").
-                           Omit to run all tests in the selected suite.
+                           Omit to run all functional tests in the selected suite
+                           (config/unit tests are excluded via -m "not config").
 
 Options:
   -s, --suite SUITE        Test suite to run: automl | autorag | all.
@@ -270,7 +271,8 @@ fi
 
 if [[ -n "$MARKER_EXPR" ]]; then
     PYTEST_CMD+=(-m "$MARKER_EXPR")
-elif [[ "$SUITE" == "automl" ]]; then
+elif [[ -n "$SUITE" ]]; then
+    # Config/unit tests are opt-in; suite runs execute functional scenarios only.
     PYTEST_CMD+=(-m "not config")
 fi
 

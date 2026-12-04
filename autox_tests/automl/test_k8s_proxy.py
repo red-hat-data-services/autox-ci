@@ -17,6 +17,10 @@ from autox_tests.conftest import make_kfp_client_for_session
 from autox_tests.lib import k8s_utils
 from autox_tests.lib.kfp_retry import _find_api_client
 
+# Harness plumbing tests, not cluster-backed functional scenarios; the config
+# marker keeps them out of the default suite run (`-m "not config"`).
+pytestmark = pytest.mark.config
+
 _PROXY_ENV = ("HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy")
 
 
