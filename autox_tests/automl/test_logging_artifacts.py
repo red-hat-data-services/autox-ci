@@ -1,10 +1,14 @@
 """AutoML coverage for persistent AutoX test artifacts."""
 
+import pytest
+
 from autox_tests.lib.test_logging_contract import (
     verify_logging_artifacts,
     verify_protocol_retries,
     verify_retry_layout,
 )
+
+pytestmark = pytest.mark.config
 
 
 def test_automl_logging_artifacts(pytester, tmp_path):
