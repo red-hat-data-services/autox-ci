@@ -126,6 +126,66 @@ def test_returns_condition_nodes_as_last_resort(monkeypatch):
     assert clock.now == pytest.approx(120.0)
 
 
+def test_falls_back_to_workflow_nodes(monkeypatch):
+    clock = _install_clock(monkeypatch)
+    calls: list[tuple] = []
+
+    def _argo(config, run_id, logger=None):
+        calls.append((config, run_id))
+        return ["autogluon-models-training-3"]
+
+    monkeypatch.setattr(
+        kfp_run_state, "get_failed_task_names_from_workflow_nodes", _argo
+    )
+    client = _ScriptedClient([_detail("FAILED", [_task("condition-4", "RUNNING")])])
+
+    result = kfp_run_state._get_failed_task_names(
+        client, "run-7", config={"rhoai_project": "ns"}
+    )
+
+    assert result == ["autogluon-models-training-3"]
+    assert calls == [({"rhoai_project": "ns"}, "run-7")]
+    assert client.calls == 1
+    assert clock.now == 0.0
+
+
+def test_prefers_task_details_over_workflow_nodes(monkeypatch):
+    _install_clock(monkeypatch)
+    calls: list[str] = []
+
+    def _argo(config, run_id, logger=None):
+        calls.append(run_id)
+        return ["some-other-task"]
+
+    monkeypatch.setattr(
+        kfp_run_state, "get_failed_task_names_from_workflow_nodes", _argo
+    )
+    client = _ScriptedClient(
+        [_detail("FAILED", [_task("autogluon-models-training-3", "FAILED")])]
+    )
+
+    result = kfp_run_state._get_failed_task_names(
+        client, "run-8", config={"rhoai_project": "ns"}
+    )
+
+    assert result == ["autogluon-models-training-3"]
+    assert calls == []
+
+
+def test_does_not_query_workflow_nodes_without_config(monkeypatch):
+    _install_clock(monkeypatch)
+
+    def _argo(config, run_id, logger=None):
+        raise AssertionError("workflow fallback must not run without config")
+
+    monkeypatch.setattr(
+        kfp_run_state, "get_failed_task_names_from_workflow_nodes", _argo
+    )
+    client = _ScriptedClient([_detail("FAILED", [_task("condition-4", "FAILED")])])
+
+    assert kfp_run_state._get_failed_task_names(client, "run-9") == ["condition-4"]
+
+
 def test_succeeded_run_returns_immediately(monkeypatch):
     clock = _install_clock(monkeypatch)
     client = _ScriptedClient([_detail("SUCCEEDED", [])])

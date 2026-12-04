@@ -3,6 +3,7 @@
 import logging
 import time
 
+from autox_tests.lib.k8s_utils import get_failed_task_names_from_workflow_nodes
 from autox_tests.lib.settings import parse_timeout_seconds_from_env
 
 _logger = logging.getLogger(__name__)
@@ -81,7 +82,9 @@ def _is_condition_dag_node(name: str) -> bool:
     )
 
 
-def _get_failed_task_names(client, run_id: str) -> list[str]:
+def _get_failed_task_names(
+    client, run_id: str, config: dict | None = None
+) -> list[str]:
     """Return display names of user-visible FAILED/ERROR tasks from a pipeline run.
 
     The list includes DAG nodes (root pipeline, condition groups), which fail whenever a
@@ -96,6 +99,11 @@ def _get_failed_task_names(client, run_id: str) -> list[str]:
     window, poll until at least one failed *leaf* task state has propagated (a
     ``condition-*`` DAG node flipping to FAILED is not enough) or until the deadline
     (``AUTOX_FAILED_TASKS_POLL_TIMEOUT`` seconds, default 120) expires.
+
+    When ``config`` is supplied, Argo Workflow node states are also consulted on each
+    poll. Argo updates ``Workflow.status.nodes`` independently of the KFP persistence
+    agent, so this recovers the failing task even when ``task_details`` is never
+    populated (observed with a degraded KFP API / persistence agent).
     """
     timeout = _failed_tasks_poll_timeout()
     deadline = time.monotonic() + timeout
@@ -127,6 +135,12 @@ def _get_failed_task_names(client, run_id: str) -> list[str]:
             )
             if has_leaf_failure or run_state in _TERMINAL_STATES:
                 return failed
+            if config is not None:
+                workflow_failed = get_failed_task_names_from_workflow_nodes(
+                    config, run_id, logger=_logger
+                )
+                if workflow_failed:
+                    return workflow_failed
 
         remaining = deadline - time.monotonic()
         if remaining <= 0:
