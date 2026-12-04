@@ -69,23 +69,26 @@ The layout is shared by AutoRAG and AutoML:
 
 ```text
 test-logs/
-  summary.json
-  instrumentation.jsonl
-  tests/
-    <sanitized-test-id>__<hash>/
-      attempt-001/
-        run.log
-        error.log
-        instrumentation.jsonl
+  session-<timestamp>-<id>/
+    summary.json
+    instrumentation.jsonl
+    tests/
+      <sanitized-test-id>__<hash>/
+        attempt-001/
+          run.log
+          error.log
+          instrumentation.jsonl
 ```
 
-`summary.json` contains suite timestamps, passed/failed/skipped counts, retry
-counts, and each test's final artifact path. Every pytest invocation gets its
-own `attempt-NNN` directory, including reruns. `run.log` records setup, call,
-teardown, captured output, and redacted application logs. `error.log` is written
-for failed or errored attempts. Instrumentation records service versions,
-service endpoints, endpoint durations, and status codes; credentials, query
-strings, and sensitive payloads are omitted.
+Each pytest invocation gets a unique `session-*` directory, so repeated runs
+never combine artifacts. Within that session, `summary.json` contains suite
+timestamps, passed/failed/skipped counts, retry counts, and each test's final
+artifact path. Every test invocation gets its own `attempt-NNN` directory,
+including reruns. `run.log` records setup, call, teardown, captured output, and
+redacted application logs. `error.log` is written for failed or errored
+attempts. Instrumentation records service versions, service endpoints,
+endpoint durations, and status codes; credentials, query strings, and sensitive
+payloads are omitted.
 
 When a CI runner archives the `--log-dir` directory as a job artifact,
 reviewers can retrieve logs by test ID and attempt number without parsing the

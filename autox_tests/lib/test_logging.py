@@ -7,6 +7,7 @@ import json
 import logging
 import re
 import time
+import uuid
 from collections.abc import Generator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -402,7 +403,14 @@ def pytest_configure(config: pytest.Config) -> None:
     if value:
         if getattr(config.option, "log_level", None) is None:
             config.option.log_level = "DEBUG"
-        config._autox_test_log_manager = AutoXTestLogManager(Path(value))
+        destination = Path(value)
+        session_name = (
+            f"session-{_utc_now().strftime('%Y%m%dT%H%M%S.%fZ')}-"
+            f"{uuid.uuid4().hex[:8]}"
+        )
+        config._autox_test_log_manager = AutoXTestLogManager(
+            destination / session_name
+        )
         _active_manager = config._autox_test_log_manager
 
 

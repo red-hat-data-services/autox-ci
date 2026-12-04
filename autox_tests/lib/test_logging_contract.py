@@ -8,6 +8,12 @@ import pytest
 pytestmark = pytest.mark.config
 
 
+def _single_session_root(log_dir):
+    session_dirs = [path for path in log_dir.iterdir() if path.is_dir()]
+    assert len(session_dirs) == 1
+    return session_dirs[0]
+
+
 def verify_logging_artifacts(pytester, tmp_path) -> None:
     log_dir = tmp_path / "autox-logs"
     pytester._monkeypatch.setenv("RHOAI_TOKEN", "super-secret-token-value")
@@ -58,11 +64,12 @@ def verify_logging_artifacts(pytester, tmp_path) -> None:
     )
 
     assert result.ret == 1
-    summary = json.loads((log_dir / "summary.json").read_text())
+    session_dir = _single_session_root(log_dir)
+    summary = json.loads((session_dir / "summary.json").read_text())
     assert summary["counts"] == {"passed": 1, "failed": 1, "skipped": 0}
     assert len(summary["tests"]) == 2
 
-    test_dirs = sorted((log_dir / "tests").iterdir())
+    test_dirs = sorted((session_dir / "tests").iterdir())
     assert len(test_dirs) == 2
     for test_dir in test_dirs:
         run_log = test_dir / "attempt-001" / "run.log"
@@ -79,7 +86,7 @@ def verify_logging_artifacts(pytester, tmp_path) -> None:
     assert error_text.count("Attempt: 1") == 1
     assert error_text.count("expected failure") == 2
 
-    instrumentation = (log_dir / "instrumentation.jsonl").read_text()
+    instrumentation = (session_dir / "instrumentation.jsonl").read_text()
     assert '"url": "https://example.test/api"' in instrumentation
     assert '"url": "https://example.test/path"' in instrumentation
     assert '"url": "https://[2001:db8::1]:8443/path"' in instrumentation
@@ -119,12 +126,40 @@ def verify_protocol_retries(pytester, tmp_path) -> None:
     )
 
     assert result.ret == 0
-    summary = json.loads((log_dir / "summary.json").read_text())
+    session_dir = _single_session_root(log_dir)
+    summary = json.loads((session_dir / "summary.json").read_text())
     assert summary["counts"] == {"passed": 1, "failed": 0, "skipped": 0}
     assert summary["retried_tests"] == 1
     assert summary["tests"][0]["attempts"] == 2
-    assert any((log_dir / "tests").glob("*/attempt-001/run.log"))
-    assert any((log_dir / "tests").glob("*/attempt-002/run.log"))
+    assert any((session_dir / "tests").glob("*/attempt-001/run.log"))
+    assert any((session_dir / "tests").glob("*/attempt-002/run.log"))
+
+
+def verify_repeated_run_isolation(pytester, tmp_path) -> None:
+    log_dir = tmp_path / "autox-repeated-logs"
+    pytester.makepyfile(
+        """
+        def test_repeat():
+            assert True
+        """
+    )
+
+    for _ in range(2):
+        result = pytester.runpytest_subprocess(
+            "-p", "autox_tests.lib.test_logging",
+            "--autox-log-dir", str(log_dir),
+        )
+        assert result.ret == 0
+
+    session_dirs = [path for path in log_dir.iterdir() if path.is_dir()]
+    assert len(session_dirs) == 2
+    for session_dir in session_dirs:
+        summary = json.loads((session_dir / "summary.json").read_text())
+        assert summary["counts"] == {"passed": 1, "failed": 0, "skipped": 0}
+        run_log = next((session_dir / "tests").glob("*/attempt-001/run.log"))
+        assert run_log.read_text().count("RUN_START") == 1
+        instrumentation = (session_dir / "instrumentation.jsonl").read_text()
+        assert instrumentation.count('"event": "suite_start"') == 1
 
 
 def verify_retry_layout(tmp_path) -> None:
