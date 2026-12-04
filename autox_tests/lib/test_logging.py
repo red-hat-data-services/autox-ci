@@ -19,6 +19,9 @@ import pytest
 from autox_tests.lib.redaction import redact_text
 
 
+pytestmark = pytest.mark.config
+
+
 @dataclass
 class TestAttempt:
     """State for one invocation of a test, including pytest reruns."""

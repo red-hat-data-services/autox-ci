@@ -2,6 +2,11 @@
 
 import json
 
+import pytest
+
+
+pytestmark = pytest.mark.config
+
 
 def verify_logging_artifacts(pytester, tmp_path) -> None:
     log_dir = tmp_path / "autox-logs"
