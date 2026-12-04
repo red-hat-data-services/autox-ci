@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import base64
+import gzip
+import json
 import os
 import re
 from typing import Any
@@ -347,24 +350,59 @@ def _extract_pipeline_run_name(failed_task_names: list[str]) -> str | None:
     return None
 
 
-def _failed_leaf_nodes_from_workflow(workflow: dict) -> list[str]:
-    """Return display names of failed/errored leaf (Pod) nodes from an Argo workflow."""
-    nodes = (workflow.get("status") or {}).get("nodes") or {}
+def _workflow_status_nodes(workflow: dict) -> dict:
+    """Return an Argo workflow's status nodes, decompressing ``compressedNodes``.
+
+    Argo moves large node maps into ``status.compressedNodes`` (gzip + base64 of
+    the JSON node map) and empties ``status.nodes``.
+    """
+    status = workflow.get("status") or {}
+    nodes = status.get("nodes")
+    if nodes:
+        return nodes
+    compressed = status.get("compressedNodes")
+    if not compressed:
+        return {}
+    try:
+        decoded = gzip.decompress(base64.b64decode(compressed))
+        parsed = json.loads(decoded)
+    except Exception:
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def _is_pipeline_noise_task(name: str, workflow_name: str | None) -> bool:
+    """Return True for Argo/KFP scaffolding nodes that are not component tasks."""
+    if workflow_name and name == workflow_name:
+        return True
+    if name in ("root", "executor"):
+        return True
+    if name.endswith("-driver"):
+        return True
+    return name.startswith("condition")
+
+
+def _failed_task_names_from_workflow(workflow: dict) -> list[str]:
+    """Return failed component task names from an Argo workflow.
+
+    KFP wraps each component in a DAG node whose ``displayName`` is the task
+    name; its failing child Pod is just named ``executor``. Collecting the
+    failed DAG node display names (minus pipeline scaffolding such as ``root``,
+    ``condition-*`` groups, and the top-level workflow DAG) yields the failing
+    component stages.
+    """
+    workflow_name = (workflow.get("metadata") or {}).get("name")
     failed: list[str] = []
-    for node in nodes.values():
+    for node in _workflow_status_nodes(workflow).values():
         if not isinstance(node, dict):
             continue
         phase = str(node.get("phase") or "").upper()
         if phase not in ("FAILED", "ERROR"):
             continue
-        node_type = node.get("type")
-        # DAG/Steps/StepGroup nodes aggregate children and fail whenever a child does.
-        if node_type and node_type != "Pod":
-            continue
-        if not node_type and node.get("children"):
-            continue
         name = node.get("displayName") or node.get("name")
-        if name:
+        if not name or _is_pipeline_noise_task(name, workflow_name):
+            continue
+        if name not in failed:
             failed.append(name)
     return failed
 
@@ -464,7 +502,7 @@ def get_failed_task_names_from_workflow_nodes(
 
     failed: list[str] = []
     for workflow in workflows:
-        for name in _failed_leaf_nodes_from_workflow(workflow):
+        for name in _failed_task_names_from_workflow(workflow):
             if name not in failed:
                 failed.append(name)
     return failed
