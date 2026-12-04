@@ -1,6 +1,8 @@
 """Shared assertions for the AutoX logging artifact contract."""
 
 import json
+from datetime import UTC, datetime
+from pathlib import Path
 
 import pytest
 
@@ -160,6 +162,26 @@ def verify_repeated_run_isolation(pytester, tmp_path) -> None:
         assert run_log.read_text().count("RUN_START") == 1
         instrumentation = (session_dir / "instrumentation.jsonl").read_text()
         assert instrumentation.count('"event": "suite_start"') == 1
+
+
+def verify_attempt_status() -> None:
+    from autox_tests.lib.test_logging import TestAttempt, _attempt_status
+
+    attempt = TestAttempt(
+        nodeid="autox_tests/example.py::test_status",
+        number=1,
+        path=Path("unused"),
+        started_at=datetime.now(UTC),
+    )
+
+    attempt.stages = {"setup": "skipped", "teardown": "error"}
+    assert _attempt_status(attempt) == "failed"
+
+    attempt.stages = {"setup": "skipped"}
+    assert _attempt_status(attempt) == "skipped"
+
+    attempt.stages = {"setup": "passed", "call": "passed", "teardown": "passed"}
+    assert _attempt_status(attempt) == "passed"
 
 
 def verify_retry_layout(tmp_path) -> None:

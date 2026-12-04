@@ -303,10 +303,10 @@ def _test_directory_name(nodeid: str) -> str:
 
 
 def _attempt_status(attempt: TestAttempt) -> str:
-    if "skipped" in attempt.stages.values():
-        return "skipped"
     if "failed" in attempt.stages.values() or "error" in attempt.stages.values():
         return "failed"
+    if "skipped" in attempt.stages.values():
+        return "skipped"
     return "passed"
 
 
