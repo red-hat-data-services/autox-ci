@@ -33,6 +33,9 @@ _CREDIT_TRAIN_PARQUET = (
 )
 _M4_PARQUET = _TIMESERIES + "m4_hourly_subset_train_ultra_light_zstd.parquet"
 _CASES_TEST_PARQUET = _TIMESERIES + "poland_daily_cases_03_04-28_2021_snappy.parquet"
+_DEMAND_SINGLE_ITEM = _TIMESERIES + "demand_single_item.csv"
+_DAILY_GAPS = _TIMESERIES + "daily_panel_with_gaps.csv"
+_DAILY_2D_SELECTION = _TIMESERIES + "daily_panel_with_2d_selection.csv"
 
 
 @pytest.mark.parametrize(
@@ -47,9 +50,10 @@ _CASES_TEST_PARQUET = _TIMESERIES + "poland_daily_cases_03_04-28_2021_snappy.par
                 _TIMESERIES + "fruits_daily_price.csv",
                 _TIMESERIES + "m4_hourly_subset_train_ultra_light.csv",
                 _CASES_TRAIN, _CASES_TEST,
-                _TIMESERIES + "demand_single_item.csv",
+                _DEMAND_SINGLE_ITEM,
                 _ENERGY_PARQUET, _CREDIT_DEFAULT_PARQUET, _WINE_PARQUET,
                 _CREDIT_TRAIN_PARQUET, _M4_PARQUET, _CASES_TEST_PARQUET,
+                _DAILY_GAPS, _DAILY_2D_SELECTION,
             ],
             [
                 "functional-test/neg/tc-na-4/does-not-exist-00000000.csv",
@@ -57,14 +61,14 @@ _CASES_TEST_PARQUET = _TIMESERIES + "poland_daily_cases_03_04-28_2021_snappy.par
                 "functional-test/neg/tc-nb-3/does-not-exist-00000000.csv",
                 "functional-test/neg/tc-nb-6/does-not-exist-user-test.csv",
             ],
-            29,
+            32,
         ),
         (
             [], "smoke",
             [
                 _TITANIC, _HOUSING,
                 _TIMESERIES + "fruits_daily_price.csv",
-                _TIMESERIES + "demand_single_item.csv",
+                _DEMAND_SINGLE_ITEM,
             ],
             [], 5,
         ),
@@ -77,6 +81,8 @@ _CASES_TEST_PARQUET = _TIMESERIES + "poland_daily_cases_03_04-28_2021_snappy.par
             ],
             [], 6,
         ),
+        (["-m", "timeseries and positive"], "irregular_frequency",
+         [_DAILY_GAPS, _DAILY_2D_SELECTION], [], 3),
         (["-k", "TC-A-2"], "", [_TITANIC], [], 1),
         (["-k", "TC-A-2"], "smoke", [_TITANIC], [], 1),
         (
@@ -99,10 +105,11 @@ _CASES_TEST_PARQUET = _TIMESERIES + "poland_daily_cases_03_04-28_2021_snappy.par
                 _TIMESERIES + "fruits_daily_price.csv",
                 _M4_PARQUET,
                 _CASES_TRAIN, _CASES_TEST,
-                _TIMESERIES + "demand_single_item.csv",
+                _DEMAND_SINGLE_ITEM,
                 _CASES_TEST_PARQUET,
+                _DAILY_GAPS, _DAILY_2D_SELECTION,
             ],
-            [], 5,
+            [], 8,
         ),
         (
             ["-k", "TC-A-2 or TC-B-3", "-m", "timeseries and positive"],
@@ -118,7 +125,7 @@ _CASES_TEST_PARQUET = _TIMESERIES + "poland_daily_cases_03_04-28_2021_snappy.par
         (["-k", "nonexistent_scenario"], "", [], [], 0),
     ],
     ids=[
-        "no-filters", "tags-without-keyword", "parquet-tag",
+        "no-filters", "tags-without-keyword", "parquet-tag", "irregular-frequency-tag",
         "keyword", "tags-and-keyword", "user-test-data",
         "shared-dataset", "missing-objects", "markers", "keyword-and-markers",
         "keyword-and-markers-empty", "tags-keyword-and-markers", "test-path",
