@@ -40,6 +40,8 @@ Options:
                            Custom timeseries_test_configs.json for AutoML
                            time series (sets AUTOML_TIMESERIES_TEST_CONFIGS_PATH).
   --dry-run                Print the pytest command without executing it.
+  --log-dir PATH           Write persistent per-test artifacts to PATH
+                           (adds --autox-log-dir to pytest).
   -h, --help               Show this message and exit.
 
 Everything after "--" is forwarded to pytest verbatim.
@@ -87,6 +89,7 @@ EOF
 SUITE=""
 ENV_FILES=()
 DRY_RUN=false
+LOG_DIR_FLAG=""
 MARKER_EXPR=""
 TESTS_TAGS=""
 TABULAR_PIPELINE=""
@@ -142,6 +145,10 @@ while [[ $# -gt 0 ]]; do
             DRY_RUN=true
             shift
             ;;
+        --log-dir)
+            LOG_DIR_FLAG="$2"
+            shift 2
+            ;;
         --)
             shift
             PYTEST_EXTRA_ARGS=("$@")
@@ -185,6 +192,12 @@ if [[ ${#ENV_FILES[@]} -gt 0 ]]; then
         source "$ENV_FILE"
         set +a
     done
+fi
+
+if [[ -n "$LOG_DIR_FLAG" ]]; then
+    LOG_DIR="$LOG_DIR_FLAG"
+else
+    LOG_DIR="${AUTOX_TEST_LOG_DIR:-}"
 fi
 
 # ── DSPA auto-setup (default when RHOAI_KFP_URL is unset in .env) ───────────
@@ -251,6 +264,10 @@ esac
 PYTEST_CMD=(uv run --project "$SCRIPT_DIR")
 
 PYTEST_CMD+=(pytest --rootdir "$SCRIPT_DIR")
+
+if [[ -n "$LOG_DIR" ]]; then
+    PYTEST_CMD+=(--autox-log-dir "$LOG_DIR")
+fi
 
 if [[ -n "$MARKER_EXPR" ]]; then
     PYTEST_CMD+=(-m "$MARKER_EXPR")
