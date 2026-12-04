@@ -37,8 +37,14 @@ from autox_tests.lib.settings import (
     get_rhoai_namespace_setup_config,
     should_create_dspa_from_env,
 )
+from autox_tests.lib.test_logging import (
+    record_service_endpoint,
+    record_service_version,
+)
 
 logger = logging.getLogger(__name__)
+
+pytest_plugins = ("autox_tests.lib.test_logging", "pytester")
 
 
 def pytest_configure(config: pytest.Config) -> None:
@@ -293,6 +299,8 @@ def make_kfp_client_for_session(
     """Build a ``kfp.Client`` using DSPA route discovery or ``RHOAI_KFP_URL``."""
     import kfp
 
+    record_service_version("KFP Python SDK", kfp.__version__)
+
     host = _resolve_kfp_api_host(
         namespace=namespace_config["rhoai_project"],
         namespace_config=namespace_config,
@@ -311,6 +319,7 @@ def make_kfp_client_for_session(
     if proxy:
         client_kw["proxy"] = proxy
     client = kfp.Client(**client_kw)
+    record_service_endpoint("Kubeflow Pipelines API", host)
 
     install_kfp_api_retries(client)
     from autox_tests.lib.clients import _disable_gcp_token_refresh
