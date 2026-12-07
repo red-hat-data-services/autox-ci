@@ -382,7 +382,13 @@ class TestAutoMLTabularFunctionalNegative:
         elapsed = time.monotonic() - start
 
         state = _get_run_state(detail)
-        failed_task_names = _get_failed_task_names(kfp_client_automl_functional, run_id)
+        failed_task_names = _get_failed_task_names(
+            kfp_client_automl_functional,
+            run_id,
+            config=add_kubeconfig_to_config(
+                automl_functional_config, rhoai_cluster_kubeconfig
+            ),
+        )
 
         bucket = automl_functional_config.get("s3_bucket_artifacts")
         if s3_client_automl_functional and bucket:
