@@ -70,14 +70,23 @@ def test_dataset_upload_and_cleanup(pytester, monkeypatch, selection, failure, p
     pytester.makepyfile(test_pipelines=f"""
         import pytest
         from autox_tests.autorag.configs.configs import AutoRAGTestConfig, IndexingTestConfig
+        from autox_tests.autorag.conftest import scenario_params
 
-        @pytest.mark.parametrize("test_scenario_config", [
+        optimization_scenarios = [
             AutoRAGTestConfig(
                 id=str(index), description="optimization", tags=[], expected_result="pass",
                 input_data_keys=[{_PREFIX + '/documents'!r}], test_data_key={_BENCHMARK!r},
             )
             for index in range(2)
-        ])
+        ] + [
+            AutoRAGTestConfig(
+                id="direct", description="direct optimization", tags=[], expected_result="pass",
+                use_direct_models=True, input_data_keys=["datasets/rag/rh_summit_2026/documents"],
+                test_data_key="datasets/rag/rh_summit_2026/benchmark_data.json",
+            )
+        ]
+
+        @pytest.mark.parametrize("test_scenario_config", scenario_params(optimization_scenarios, {{"maas_secret_name": "maas"}}))
         def test_optimization(test_scenario_config):
             assert {failure!r} != "test", "pipeline failed"
 
@@ -92,11 +101,14 @@ def test_dataset_upload_and_cleanup(pytester, monkeypatch, selection, failure, p
     """)
     pytester.makepyfile(test_local="def test_config(): pass")
     args = selection or ["test_pipelines.py"]
-    result = pytester.runpytest_subprocess(*args, "-q")
+    result = pytester.runpytest_subprocess(*args, "-q", "-rs")
+    skipped = int(selection not in (["test_local.py"], ["-k", "indexing"]))
     if failure:
-        result.assert_outcomes(**({"errors": 2} if failure == "upload" else {"failed": 2}))
+        result.assert_outcomes(skipped=skipped, **({"errors": 2} if failure == "upload" else {"failed": 2}))
     else:
-        result.assert_outcomes(passed=passed)
+        result.assert_outcomes(passed=passed, skipped=skipped)
+    if skipped:
+        result.stdout.fnmatch_lines(["*Set EMBEDDING_MODEL_SECRET_NAME, GENERATION_MODEL_SECRET_NAME for direct*"])
 
     expected = [["inputs", key] for key in _DOCUMENTS]
     if selection == ["test_local.py"]:

@@ -22,29 +22,29 @@ import pytest
 
 from autox_tests.lib.k8s_utils import add_kubeconfig_to_config
 
-from .conftest import get_functional_config
+from .conftest import get_functional_config, scenario_params
 from autox_tests.autorag.configs.configs import (
     AutoRAGTestConfig,
     get_test_configs_for_run,
 )
 
 from autox_tests.lib.kfp_run_state import _get_run_state, _run_failed, _run_succeeded
+from autox_tests.lib.notebooks import RHOAI_NOTEBOOK_RUNNER_IMAGE_ENV, notebook_runner_image
 from .utils import (
+    _assert_expected_task_failure,
     _collect_failure_details,
     _download_and_execute_notebooks,
     _pick_best_pattern_notebooks,
     _run_pipeline_and_wait,
     _validate_artifacts_in_s3,
+    _validate_direct_model_pattern,
     validate_extracted_documents,
 )
 
 logger = logging.getLogger(__name__)
 
 
-# Module-level constants for skipif and parametrize
 DOCRAG_FUNCTIONAL_CONFIG = get_functional_config()
-POSITIVE_CONFIGS_FOR_RUN = get_test_configs_for_run(pass_type="positive")
-NEGATIVE_CONFIGS_FOR_RUN = get_test_configs_for_run(pass_type="negative")
 
 # Shorter timeout for expected-fail tests (failures should surface quickly)
 _EXPECTED_FAIL_TIMEOUT_CAP = 600
@@ -60,7 +60,8 @@ class TestAutoRAGFunctional:
 
     @pytest.mark.negative
     @pytest.mark.parametrize(
-        "test_scenario_config", NEGATIVE_CONFIGS_FOR_RUN, ids=[c.id for c in NEGATIVE_CONFIGS_FOR_RUN]
+        "test_scenario_config",
+        scenario_params(get_test_configs_for_run("negative"), DOCRAG_FUNCTIONAL_CONFIG),
     )
     def test_autorag_pipelines_functional_negative(
         self,
@@ -99,13 +100,20 @@ class TestAutoRAGFunctional:
             f"[{test_scenario_config.id}] Pipeline run {run_id} expected state FAILED but got {state}"
         )
 
+        config = add_kubeconfig_to_config(functional_env_config, rhoai_cluster_kubeconfig)
+        if test_scenario_config.expected_failing_task:
+            _assert_expected_task_failure(
+                kfp_client_functional,
+                run_id,
+                config,
+                task_name=test_scenario_config.expected_failing_task,
+                error_message=test_scenario_config.expected_error,
+            )
+            return
+
         # Log failure details for observability even on expected failures
         failure_details = _collect_failure_details(
-            kfp_client_functional,
-            run_id,
-            config=add_kubeconfig_to_config(
-                functional_env_config, rhoai_cluster_kubeconfig
-            ),
+            kfp_client_functional, run_id, config=config
         )
         logger.info(failure_details)
 
@@ -114,7 +122,8 @@ class TestAutoRAGFunctional:
 
     @pytest.mark.positive
     @pytest.mark.parametrize(
-        "test_scenario_config", POSITIVE_CONFIGS_FOR_RUN, ids=[c.id for c in POSITIVE_CONFIGS_FOR_RUN]
+        "test_scenario_config",
+        scenario_params(get_test_configs_for_run("positive"), DOCRAG_FUNCTIONAL_CONFIG),
     )
     def test_autorag_pipeline_functional_positive(
         self,
@@ -127,27 +136,30 @@ class TestAutoRAGFunctional:
         s3_cleanup_tracker,
         rhoai_cluster_kubeconfig,
     ):
-        """Run pipeline for one test config; validate based on expected result.
-
-        For expected-pass scenarios: assert success, validate artifacts, execute notebooks.
-        For expected-fail scenarios: assert the pipeline run fails (not succeeds).
-        """
+        """Assert optimization succeeds and validate the generated artifacts."""
         if not kfp_client_functional:
             pytest.fail("Functional test prerequisites not available")
 
         arguments = test_scenario_config.get_pipeline_arguments(functional_env_config)
-
-        timeout = pipeline_run_timeout
+        artifact_bucket = functional_env_config.get("s3_bucket_artifacts")
+        direct_model_secrets = None
+        if test_scenario_config.use_direct_models:
+            if not s3_client_functional or not artifact_bucket:
+                pytest.fail("Direct-model notebook validation requires S3 access and RHOAI_TEST_ARTIFACTS_BUCKET")
+            if not notebook_runner_image():
+                pytest.fail(f"Direct-model notebook validation requires {RHOAI_NOTEBOOK_RUNNER_IMAGE_ENV}")
+            direct_model_secrets = {
+                role: arguments[f"{role}_model_secret_name"] for role in ("embedding", "generation")
+            }
 
         run_id, detail = _run_pipeline_and_wait(
             kfp_client_functional,
             autorag_pipeline_run_target,
             arguments,
-            timeout,
+            pipeline_run_timeout,
         )
 
         prefix = f"{autorag_pipeline_run_target.artifact_prefix}/{run_id}"
-        artifact_bucket = functional_env_config.get("s3_bucket_artifacts")
         if s3_client_functional and artifact_bucket:
             s3_cleanup_tracker.track_artifact_prefix(artifact_bucket, prefix)
 
@@ -202,10 +214,18 @@ class TestAutoRAGFunctional:
             test_scenario_config,
         )
 
-        if test_scenario_config.run_notebook:
+        if test_scenario_config.run_notebook or direct_model_secrets:
             indexing_notebook_key, inference_notebook_key = _pick_best_pattern_notebooks(
                 s3_client_functional, artifact_bucket, artifacts
             )
+            if direct_model_secrets:
+                _validate_direct_model_pattern(
+                    s3_client_functional,
+                    artifact_bucket,
+                    indexing_notebook_key,
+                    inference_notebook_key,
+                    direct_model_secrets,
+                )
             _download_and_execute_notebooks(
                 s3_client_functional,
                 artifact_bucket,
@@ -214,4 +234,5 @@ class TestAutoRAGFunctional:
                     functional_env_config, rhoai_cluster_kubeconfig
                 ),
                 db_secret_name=arguments["db_secret_name"],
+                direct_model_secrets=direct_model_secrets,
             )

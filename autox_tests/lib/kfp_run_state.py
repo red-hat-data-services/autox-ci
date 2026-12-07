@@ -38,16 +38,22 @@ def _run_failed(detail) -> bool:
 
 
 def _get_failed_task_names(client, run_id: str) -> list[str]:
-    """Return display names of user-visible FAILED/ERROR tasks from a pipeline run.
+    """Return display names of user-visible failed tasks from a pipeline run."""
+    return list(_get_failed_tasks(client, run_id))
 
-    The list includes DAG nodes (root pipeline, condition groups), which fail whenever a
+
+def _get_failed_tasks(client, run_id: str, *, expected_task: str | None = None) -> dict:
+    """Return user-visible failed task details keyed by display name.
+
+    The result includes DAG nodes (root pipeline, condition groups), which fail whenever a
     child does. They are noise in the assertion message but cannot be filtered on
     ``child_tasks``: a leaf container task reports its driver and container-impl pods there
     too, so that check drops every task.
 
     Retries when the run is in a terminal failed state but task-level states have not
     yet propagated — a race that occurs with Tekton-backed managed pipelines immediately
-    after the run reaches FAILED.
+    after the run reaches FAILED. When looking for a particular task, keep
+    retrying if only a DAG or an unrelated task has reported a failure so far.
     """
     last_exc: Exception | None = None
     for attempt in range(_GET_FAILED_TASKS_RETRIES):
@@ -58,7 +64,7 @@ def _get_failed_task_names(client, run_id: str) -> list[str]:
             rd = getattr(run_obj, "run_details", None)
             task_list = getattr(rd, "task_details", None) if rd else None
 
-            failed = []
+            failed = {}
             if task_list:
                 for task in task_list:
                     name = getattr(task, "display_name", None) or getattr(task, "task_id", "?")
@@ -66,13 +72,14 @@ def _get_failed_task_names(client, run_id: str) -> list[str]:
                     if name in ("root", "executor") or name.endswith("-driver"):
                         continue
                     if state_str in _FAILED_STATES:
-                        failed.append(name)
+                        failed[name] = task
 
-            if failed or run_state in _TERMINAL_STATES or attempt == _GET_FAILED_TASKS_RETRIES - 1:
+            tasks_reported = expected_task in failed if expected_task else bool(failed)
+            if tasks_reported or run_state in _TERMINAL_STATES or attempt == _GET_FAILED_TASKS_RETRIES - 1:
                 return failed
 
             _logger.debug(
-                "No failed tasks for run %s (attempt %d/%d, run_state=%s) — retrying in %.0fs",
+                "Waiting for failed tasks for run %s (attempt %d/%d, run_state=%s) — retrying in %.0fs",
                 run_id, attempt + 1, _GET_FAILED_TASKS_RETRIES, run_state, _GET_FAILED_TASKS_DELAY,
             )
             time.sleep(_GET_FAILED_TASKS_DELAY)
@@ -87,4 +94,4 @@ def _get_failed_task_names(client, run_id: str) -> list[str]:
 
     if last_exc:
         _logger.warning("All retries exhausted for run %s, last error: %s", run_id, last_exc)
-    return []
+    return {}

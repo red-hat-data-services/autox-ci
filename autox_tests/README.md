@@ -439,13 +439,15 @@ cp autox_tests/.env.rag.example autox_tests/.env.rag
 | `TEST_DATA_BUCKET_NAME` | S3 bucket for test data |
 | `INPUT_DATA_BUCKET_NAME` | S3 bucket for input documents |
 | `INPUT_DATA_SECRET_NAME` | Kubernetes secret for input data bucket |
-| `MAAS_SECRET_NAME` | Kubernetes secret with MaaS inference settings (`MAAS_BASE_URL`, `MAAS_API_KEY`) |
+| `MAAS_SECRET_NAME` | Kubernetes secret for MaaS scenarios (`MAAS_BASE_URL`, `MAAS_API_KEY`) |
+| `EMBEDDING_MODEL_SECRET_NAME` | Direct OpenAI-compatible embedding Secret for `direct-openai` scenarios |
+| `GENERATION_MODEL_SECRET_NAME` | Direct OpenAI-compatible generation Secret for optimization scenarios tagged `direct-openai` |
 | `VECTOR_DB_SECRET_NAME` | Kubernetes secret with the standard scenarios' vector DB connection (`MILVUS_*` or `PGVECTOR_*` keys) |
 | `NEO4J_DB_SECRET_NAME` | Kubernetes secret with `NEO4J_URI`, `NEO4J_USERNAME`, and `NEO4J_PASSWORD`; required for the `neo4j` scenario |
 
 The [Corporate proxy](#corporate-proxy) settings (`HTTPS_PROXY` and `NO_PROXY`) apply to AutoRAG as well.
 
-#### S3 artifact validation (optional)
+#### S3 artifact validation
 
 | Variable | Purpose |
 |---|---|
@@ -453,7 +455,7 @@ The [Corporate proxy](#corporate-proxy) settings (`HTTPS_PROXY` and `NO_PROXY`) 
 | `ARTIFACTS_AWS_SECRET_ACCESS_KEY` | S3 secret key for artifact bucket |
 | `ARTIFACTS_AWS_S3_ENDPOINT` | S3 endpoint for artifact bucket |
 | `ARTIFACTS_AWS_DEFAULT_REGION` | S3 region (default: `us-east-1`) |
-| `RHOAI_TEST_ARTIFACTS_BUCKET` | Bucket where pipeline outputs are written |
+| `RHOAI_TEST_ARTIFACTS_BUCKET` | Bucket where pipeline outputs are written. Required for `TC-P-10` and `IDX-P-4`. |
 
 #### Pipeline package mode
 
@@ -471,10 +473,11 @@ Managed AutoRAG pipelines are used by default for both optimization and indexing
 | `RHOAI_NOTEBOOK_CA_BUNDLE_CONFIGMAP` | — | Optional ConfigMap with a CA bundle (default key `ca-bundle.crt`) trusted by the notebook Job. Set it when the MaaS (or S3) route is signed by a private CA — for example the cluster's default ingress certificate — instead of disabling TLS verification. The runner points `MAAS_CA_BUNDLE` (ai4rag's hook) at the file and exports a merged system+private bundle via `SSL_CERT_FILE`/`REQUESTS_CA_BUNDLE`. |
 | `RHOAI_NOTEBOOK_CA_BUNDLE_CONFIGMAP_KEY` | `ca-bundle.crt` | ConfigMap key holding the PEM bundle when it is not `ca-bundle.crt` (for example `tls.crt` from `router-certs-default`).                            |
 | `S3_SSL_VERIFY` | `true` | Verify S3 TLS in the notebook Job; use `false` only for a trusted development endpoint with a self-signed certificate.                             |
-| `MAAS_SECRET_NAME`, scenario database secret | — | Existing secrets injected into AutoRAG notebook Jobs. `TC-P-9` injects `NEO4J_DB_SECRET_NAME`; the other scenarios inject `VECTOR_DB_SECRET_NAME`. A `MAAS_CA_BUNDLE` key with PEM data in the MaaS secret is an alternative to the ConfigMap. |
+| Model Secrets | — | MaaS Jobs import `MAAS_SECRET_NAME`. Direct-model Jobs map keys from `EMBEDDING_MODEL_SECRET_NAME` and `GENERATION_MODEL_SECRET_NAME` to each model role. A `MAAS_CA_BUNDLE` key with PEM data in the MaaS Secret is an alternative to the ConfigMap. |
+| Scenario database Secret | — | Jobs use `VECTOR_DB_SECRET_NAME` or the database Secret configured for the scenario. |
 | `RHOAI_TEST_S3_SECRET_NAME` | — | Existing S3 secret injected into notebook Jobs.                                                                                                    |
 
-#### Model lists (required by the MaaS pipeline)
+#### Model IDs
 
 | Variable | Purpose |
 |---|---|
@@ -516,7 +519,7 @@ pytest autox_tests/autorag/ -k "TC-P-1" -v
 
 ### Test scenarios
 
-Scenarios are defined in `configs/optimisation_test_configs.json` (optimization) and `configs/indexing_test_configs.json` (indexing). Each entry specifies `id`, `description`, `tags`, `expected_result` (`"pass"` or `"fail"`), the required model lists (`embedding_models` / `generation_models`, or `"env"`), and per-scenario parameter overrides. The vector-store backend is auto-detected from the selected database secret. Scenarios use `VECTOR_DB_SECRET_NAME` by default and can select a dedicated secret by setting `db_secret_name` or `db_secret_name_env`; `TC-P-9` uses `NEO4J_DB_SECRET_NAME`.
+Scenarios are defined in `configs/optimisation_test_configs.json` (optimization) and `configs/indexing_test_configs.json` (indexing). Each entry specifies `id`, `description`, `tags`, `expected_result` (`"pass"` or `"fail"`), and per-scenario pipeline inputs. MaaS optimization uses candidate model lists. Direct-model scenarios use model Secrets, and standalone indexing supplies an embedding model ID. The vector-store backend is auto-detected from the selected database Secret. Scenarios use `VECTOR_DB_SECRET_NAME` by default and can select a dedicated Secret by setting `db_secret_name` or `db_secret_name_env`. `TC-P-9` uses `NEO4J_DB_SECRET_NAME`.
 
 Only positive optimization scenarios accept `"run_notebook": true`; it defaults to `false`. This runs the best pattern's indexing and inference notebooks sequentially in one Kubernetes Job pod. AutoRAG has no `deploy` field, and indexing scenarios do not run notebook Jobs.
 

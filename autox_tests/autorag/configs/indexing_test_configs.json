@@ -49,5 +49,14 @@
         "input_data_keys": ["datasets/rag/neo4j_light/documents"],
         "db_secret_name_env": "NEO4J_DB_SECRET_NAME",
         "expected_vector_provider": "neo4j"
+    },
+    {
+        "id": "IDX-P-4",
+        "description": "Index Summit documents using a direct OpenAI-compatible embedding endpoint.",
+        "tags": ["positive", "indexing", "direct-openai"],
+        "expected_result": "pass",
+        "use_direct_models": true,
+        "embedding_model_id": "env",
+        "input_data_keys": ["datasets/rag/rh_summit_2026/documents"]
     }
 ]
