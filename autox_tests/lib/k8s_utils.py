@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import base64
+import gzip
+import json
 import os
 import re
 from typing import Any
@@ -345,6 +348,164 @@ def _extract_pipeline_run_name(failed_task_names: list[str]) -> str | None:
         if _looks_like_pipeline_run_wrapper_task(name):
             return name
     return None
+
+
+def _workflow_status_nodes(workflow: dict) -> dict:
+    """Return an Argo workflow's status nodes, decompressing ``compressedNodes``.
+
+    Argo moves large node maps into ``status.compressedNodes`` (gzip + base64 of
+    the JSON node map) and empties ``status.nodes``.
+    """
+    status = workflow.get("status") or {}
+    nodes = status.get("nodes")
+    if nodes:
+        return nodes
+    compressed = status.get("compressedNodes")
+    if not compressed:
+        return {}
+    try:
+        decoded = gzip.decompress(base64.b64decode(compressed))
+        parsed = json.loads(decoded)
+    except Exception:
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def _is_pipeline_noise_task(name: str, workflow_name: str | None) -> bool:
+    """Return True for Argo/KFP scaffolding nodes that are not component tasks."""
+    if workflow_name and name == workflow_name:
+        return True
+    if name in ("root", "executor"):
+        return True
+    if name.endswith("-driver"):
+        return True
+    return name.startswith("condition")
+
+
+def _failed_task_names_from_workflow(workflow: dict) -> list[str]:
+    """Return failed component task names from an Argo workflow.
+
+    KFP wraps each component in a DAG node whose ``displayName`` is the task
+    name; its failing child Pod is just named ``executor``. Collecting the
+    failed DAG node display names (minus pipeline scaffolding such as ``root``,
+    ``condition-*`` groups, and the top-level workflow DAG) yields the failing
+    component stages.
+    """
+    workflow_name = (workflow.get("metadata") or {}).get("name")
+    failed: list[str] = []
+    for node in _workflow_status_nodes(workflow).values():
+        if not isinstance(node, dict):
+            continue
+        phase = str(node.get("phase") or "").upper()
+        if phase not in ("FAILED", "ERROR"):
+            continue
+        name = node.get("displayName") or node.get("name")
+        if not name or _is_pipeline_noise_task(name, workflow_name):
+            continue
+        if name not in failed:
+            failed.append(name)
+    return failed
+
+
+def get_failed_task_names_from_workflow_nodes(
+    config: dict[str, Any], run_id: str, logger=None
+) -> list[str]:
+    """Return failed task names from Argo Workflow node states for a pipeline run.
+
+    This is a fallback for when KFP's ``run_details.task_details`` has not been
+    populated yet (or at all) by the persistence agent. Argo updates its own
+    ``Workflow.status.nodes`` promptly, so it can report the failing leaf task
+    even while the KFP API still shows stale task states.
+
+    The workflow is located by the run-id label, falling back to the
+    ``workflows.argoproj.io/workflow`` label on the run's pods.
+
+    Returns an empty list when the kubernetes package or API is unavailable, or
+    when no matching workflow is found.
+    """
+    namespace = config.get("rhoai_project")
+    if not namespace:
+        return []
+    try:
+        from kubernetes import client as k8s_client
+    except ImportError:
+        return []
+
+    try:
+        core = make_k8s_core_api_from_config(config)
+    except Exception as exc:
+        if logger:
+            logger.debug("Could not build Kubernetes client for workflow lookup: %s", exc)
+        return []
+    if core is None:
+        return []
+    custom = k8s_client.CustomObjectsApi(api_client=core.api_client)
+
+    workflows: list[dict] = []
+    for run_label_key in _RUN_ID_LABEL_KEYS:
+        try:
+            resp = custom.list_namespaced_custom_object(
+                group="argoproj.io",
+                version="v1alpha1",
+                namespace=namespace,
+                plural="workflows",
+                label_selector=f"{run_label_key}={run_id}",
+                _request_timeout=30,
+            )
+        except Exception as exc:
+            if logger:
+                logger.debug(
+                    "Argo workflow list failed for label %s=%r: %s",
+                    run_label_key,
+                    run_id,
+                    exc,
+                )
+            continue
+        items = resp.get("items") or []
+        if items:
+            workflows = items
+            break
+
+    if not workflows:
+        # Fall back to resolving the workflow name from pod labels: Argo always
+        # stamps ``workflows.argoproj.io/workflow`` on the pods it creates.
+        workflow_names: list[str] = []
+        for run_label_key in _RUN_ID_LABEL_KEYS:
+            pods = _list_pods_for_selector(
+                core, namespace, f"{run_label_key}={run_id}", logger
+            )
+            for pod in pods:
+                name = (getattr(pod.metadata, "labels", None) or {}).get(
+                    "workflows.argoproj.io/workflow"
+                )
+                if name and name not in workflow_names:
+                    workflow_names.append(name)
+            if workflow_names:
+                break
+        for workflow_name in workflow_names:
+            try:
+                workflow = custom.get_namespaced_custom_object(
+                    group="argoproj.io",
+                    version="v1alpha1",
+                    namespace=namespace,
+                    plural="workflows",
+                    name=workflow_name,
+                    _request_timeout=30,
+                )
+            except Exception as exc:
+                if logger:
+                    logger.debug(
+                        "Argo workflow get failed for %r: %s", workflow_name, exc
+                    )
+                continue
+            workflows.append(workflow)
+
+    failed: list[str] = []
+    for workflow in workflows:
+        for name in _failed_task_names_from_workflow(workflow):
+            if name not in failed:
+                failed.append(name)
+    return failed
 
 
 def _list_pods_for_selector(v1, namespace: str, selector: str, logger=None):

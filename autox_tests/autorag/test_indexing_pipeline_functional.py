@@ -217,7 +217,13 @@ class TestAutoRAGIndexingFunctional:
                 bucket, f"{indexing_pipeline_run_target.artifact_prefix}/{run_id}"
             )
         state = _get_run_state(detail)
-        failed_task_names = _get_failed_task_names(kfp_client_indexing_functional, run_id)
+        failed_task_names = _get_failed_task_names(
+            kfp_client_indexing_functional,
+            run_id,
+            config=add_kubeconfig_to_config(
+                indexing_functional_env_config, rhoai_cluster_kubeconfig
+            ),
+        )
 
         logger.info(
             "[%s] run_id=%s state=%s elapsed=%.1fs failed_tasks=%s expected=%s",
