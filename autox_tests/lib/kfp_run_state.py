@@ -103,7 +103,9 @@ def _get_failed_task_names(
     When ``config`` is supplied, Argo Workflow node states are also consulted on each
     poll. Argo updates ``Workflow.status.nodes`` independently of the KFP persistence
     agent, so this recovers the failing task even when ``task_details`` is never
-    populated (observed with a degraded KFP API / persistence agent).
+    populated (observed with a degraded KFP API / persistence agent). It is also
+    consulted when ``get_run`` itself raises, so a persistently failing KFP read
+    does not hide a failing task recorded in the workflow.
     """
     timeout = _failed_tasks_poll_timeout()
     deadline = time.monotonic() + timeout
@@ -135,12 +137,17 @@ def _get_failed_task_names(
             )
             if has_leaf_failure or run_state in _TERMINAL_STATES:
                 return failed
-            if config is not None:
-                workflow_failed = get_failed_task_names_from_workflow_nodes(
-                    config, run_id, logger=_logger
-                )
-                if workflow_failed:
-                    return workflow_failed
+
+        # Consult Argo both after a successful read that still lacks a failed
+        # leaf task and after a KFP read error: Argo advances its own
+        # Workflow.status independently of the KFP API/persistence agent, so it
+        # can surface the failing task even when get_run() keeps raising.
+        if config is not None:
+            workflow_failed = get_failed_task_names_from_workflow_nodes(
+                config, run_id, logger=_logger
+            )
+            if workflow_failed:
+                return workflow_failed
 
         remaining = deadline - time.monotonic()
         if remaining <= 0:

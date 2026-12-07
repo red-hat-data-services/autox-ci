@@ -217,3 +217,32 @@ def test_retries_after_transient_error(monkeypatch):
     ]
     assert client.calls == 2
     assert clock.now == pytest.approx(5.0)
+
+
+def test_falls_back_to_workflow_nodes_after_repeated_get_run_errors(monkeypatch):
+    clock = _install_clock(monkeypatch)
+
+    def _argo(config, run_id, logger=None):
+        return ["autogluon-models-training-3"]
+
+    monkeypatch.setattr(
+        kfp_run_state, "get_failed_task_names_from_workflow_nodes", _argo
+    )
+
+    class _AlwaysRaises:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def get_run(self, run_id: str) -> SimpleNamespace:
+            self.calls += 1
+            raise RuntimeError("kfp api unavailable")
+
+    client = _AlwaysRaises()
+
+    result = kfp_run_state._get_failed_task_names(
+        client, "run-err", config={"rhoai_project": "ns"}
+    )
+
+    assert result == ["autogluon-models-training-3"]
+    assert client.calls == 1
+    assert clock.now == 0.0
