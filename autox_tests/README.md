@@ -42,6 +42,10 @@ cp autox_tests/.env.rag.example autox_tests/.env.rag
 ./run_tests.sh --suite autorag --env-file autox_tests/.env.rag -t smoke
 ```
 
+Suite runs select `-m "not config"`, so configuration and reporting unit tests
+are excluded. Run them explicitly, for example
+`./run_tests.sh --suite autorag --env-file autox_tests/.env.rag -- -m config`.
+
 Container (same flow):
 
 ```bash

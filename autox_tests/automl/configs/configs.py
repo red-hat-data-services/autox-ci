@@ -115,11 +115,14 @@ class AutoMLTimeseriesFunctionalConfig:
     # referenced by any scenario is verified present before the suite runs.
     missing_object_keys: list[str] = field(default_factory=list)
     eval_metric: str | None = None
+    freq: str | None = None
     train_data_secret_name_override: str | None = None
     test_data_file_key: str | None = None
     test_data_bucket_name_override: str | None = None
     expected_test_dataset_rows: int | None = None
     expected_test_dataset_contains: str | None = None
+    expected_freq: str | None = None
+    expected_frequency_source: str | None = None
 
     def get_pipeline_arguments(self, base_config: dict) -> dict[str, Any]:
         """Merge scenario-specific fields with shared S3 secret/bucket from base config."""
@@ -140,6 +143,8 @@ class AutoMLTimeseriesFunctionalConfig:
         }
         if self.eval_metric is not None:
             args["eval_metric"] = self.eval_metric
+        if self.freq is not None:
+            args["freq"] = self.freq
         _attach_user_test_data_args(
             args,
             test_data_file_key=self.test_data_file_key,

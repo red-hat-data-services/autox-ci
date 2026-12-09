@@ -9,7 +9,8 @@ Passing criteria for positive scenarios:
 - At least 1 model with metrics exists in S3 (MASE metric present)
 - Leaderboard HTML artifact exists in S3
 - Test dataset artifact exists in S3 (Parquet or CSV)
-- User-provided test scenarios (`user_test_data` tag): `sampled_test_dataset` row count matches the external CSV, not a default holdout
+- Scenarios with an expected holdout size: `sampled_test_dataset` has the configured row count
+- Frequency scenarios: selection and refit report the configured cadence and source
 
 Passing criteria for negative scenarios:
 - Pipeline run finishes with FAILED status within capped timeout
@@ -39,6 +40,7 @@ from .utils import (
     _run_pipeline_and_wait,
     assert_experiment_notebook_artifact,
     assert_expected_error_pattern,
+    assert_timeseries_training_frequency,
     collect_model_metrics_and_sizes,
     download_and_execute_automl_notebook,
     failed_task_matches_expected_stage,
@@ -248,6 +250,18 @@ class TestAutoMLTimeseriesFunctional:
                     must_contain=test_config.expected_test_dataset_contains,
                 )
 
+            if (
+                test_config.expected_freq is not None
+                or test_config.expected_frequency_source is not None
+            ):
+                assert_timeseries_training_frequency(
+                    s3_client_automl_functional,
+                    bucket,
+                    model_entries[0]["artifact_key"],
+                    expected_freq=test_config.expected_freq,
+                    expected_frequency_source=test_config.expected_frequency_source,
+                )
+
             notebook_entries = [e for e in model_entries if e["notebook_key"]]
             if test_config.run_notebook and notebook_entries:
                 chosen = random.choice(notebook_entries)
@@ -362,7 +376,13 @@ class TestAutoMLTimeseriesFunctionalNegative:
         elapsed = time.monotonic() - start
 
         state = _get_run_state(detail)
-        failed_task_names = _get_failed_task_names(kfp_client_automl_functional, run_id)
+        failed_task_names = _get_failed_task_names(
+            kfp_client_automl_functional,
+            run_id,
+            config=add_kubeconfig_to_config(
+                automl_functional_config, rhoai_cluster_kubeconfig
+            ),
+        )
 
         bucket = automl_functional_config.get("s3_bucket_artifacts")
         if s3_client_automl_functional and bucket:

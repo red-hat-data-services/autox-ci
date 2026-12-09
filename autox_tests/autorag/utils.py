@@ -118,7 +118,7 @@ def _collect_failure_details(client, run_id, config=None):
 
 def _assert_expected_task_failure(client, run_id, config, *, task_name, error_message):
     """Require the named task to fail and verify its validation message."""
-    failed_tasks = _get_failed_tasks(client, run_id, expected_task=task_name)
+    failed_tasks = _get_failed_tasks(client, run_id, config=config, expected_task=task_name)
     assert task_name in failed_tasks, (
         f"Run {run_id} expected {task_name} to fail. Failed tasks: {list(failed_tasks)}"
     )

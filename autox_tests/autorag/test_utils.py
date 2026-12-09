@@ -32,16 +32,17 @@ def _failed_kfp_run(*task_errors):
     )
 
 
-@pytest.mark.parametrize("source", ["task-error", "failed-pod-logs"])
+@pytest.mark.parametrize("source", ["task-error", "failed-pod-logs", "workflow-node"])
 def test_direct_candidate_rejection_accepts_validation_message(monkeypatch, source) -> None:
     task_error, pod_logs = (_VALIDATION_ERROR, "") if source == "task-error" else ("exit 1", _VALIDATION_ERROR)
-    # KFP can initially report only the failed parent DAG.
-    runs = iter([
-        _failed_kfp_run(("pipeline-dag", "failed")),
-        _failed_kfp_run((_VALIDATION_TASK, task_error)),
-    ])
-    client = SimpleNamespace(get_run=lambda _: next(runs))
-    monkeypatch.setattr(kfp_run_state.time, "sleep", lambda _: None)
+    run = _failed_kfp_run((_VALIDATION_TASK, task_error))
+    if source == "workflow-node":
+        run = _failed_kfp_run()
+        monkeypatch.setattr(
+            kfp_run_state, "get_failed_task_names_from_workflow_nodes",
+            lambda config, run_id, logger: [_VALIDATION_TASK],
+        )
+    client = SimpleNamespace(get_run=lambda _: run)
     monkeypatch.setattr(utils, "append_failed_task_pod_logs_safe", lambda lines, *args, **kwargs: lines.append(pod_logs))
 
     utils._assert_expected_task_failure(
@@ -55,7 +56,7 @@ def test_direct_candidate_rejection_rejects_unrelated_failures(monkeypatch, vali
     if validator_failed:
         tasks.append((_VALIDATION_TASK, "Image pull failed"))
     client = SimpleNamespace(get_run=lambda _: _failed_kfp_run(*tasks))
-    monkeypatch.setattr(kfp_run_state.time, "sleep", lambda _: None)
+    monkeypatch.setattr(kfp_run_state, "_failed_tasks_poll_timeout", lambda: 0.0)
     monkeypatch.setattr(utils, "append_failed_task_pod_logs_safe", lambda *args, **kwargs: None)
 
     expected = "expected 'embedding_models" if validator_failed else f"expected {_VALIDATION_TASK} to fail"

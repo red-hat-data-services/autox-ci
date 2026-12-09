@@ -57,6 +57,46 @@ Git ignores the filled-in `.env.ml` and `.env.rag` files; the `.example` templat
 
 Everything after `--` is forwarded to pytest.
 
+Suite runs exclude `config`-marked configuration/unit tests by default
+(`-m "not config"`); pass a marker expression that selects `config` to run them.
+
+### Persistent test artifacts
+
+Pass `--log-dir PATH` (or set `AUTOX_TEST_LOG_DIR`) to retain per-test artifacts:
+
+```bash
+./run_tests.sh --suite automl --log-dir test-logs
+```
+
+The layout is shared by AutoRAG and AutoML:
+
+```text
+test-logs/
+  session-<timestamp>-<id>/
+    summary.json
+    instrumentation.jsonl
+    tests/
+      <sanitized-test-id>__<hash>/
+        attempt-001/
+          run.log
+          error.log
+          instrumentation.jsonl
+```
+
+Each pytest invocation gets a unique `session-*` directory, so repeated runs
+never combine artifacts. Within that session, `summary.json` contains suite
+timestamps, passed/failed/skipped counts, retry counts, and each test's final
+artifact path. Every test invocation gets its own `attempt-NNN` directory,
+including reruns. `run.log` records setup, call, teardown, captured output, and
+redacted application logs. `error.log` is written for failed or errored
+attempts. Instrumentation records service versions, service endpoints,
+endpoint durations, and status codes; credentials, query strings, and sensitive
+payloads are omitted.
+
+When a CI runner archives the `--log-dir` directory as a job artifact,
+reviewers can retrieve logs by test ID and attempt number without parsing the
+console output.
+
 ### Examples
 
 ```bash
@@ -84,6 +124,7 @@ Everything after `--` is forwarded to pytest.
 | `negative` | Scenarios expected to fail |
 | `integration` | Integration tests hitting a live cluster |
 | `openshift_ai` | RHOAI-specific scenarios |
+| `config` | Configuration, pipeline-argument, and reporting unit tests |
 
 Combine markers with `and` / `or` / `not` in the marker expression:
 
