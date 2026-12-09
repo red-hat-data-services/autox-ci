@@ -13,7 +13,7 @@ from autox_tests.autorag.configs.configs import (
 )
 from autox_tests.autorag import utils
 from autox_tests.autorag.utils import get_uploaded_document_names, upload_test_datasets
-from autox_tests.lib import kfp_run_state
+from autox_tests.lib import k8s_utils, kfp_run_state
 
 
 pytestmark = pytest.mark.config
@@ -43,7 +43,7 @@ def test_direct_candidate_rejection_accepts_validation_message(monkeypatch, sour
             lambda config, run_id, logger: [_VALIDATION_TASK],
         )
     client = SimpleNamespace(get_run=lambda _: run)
-    monkeypatch.setattr(utils, "append_failed_task_pod_logs_safe", lambda lines, *args, **kwargs: lines.append(pod_logs))
+    monkeypatch.setattr(utils, "append_failed_task_pod_logs_safe", lambda *args, **kwargs: [pod_logs])
 
     utils._assert_expected_task_failure(
         client, "run-id", {}, task_name=_VALIDATION_TASK, error_message=_VALIDATION_ERROR
@@ -57,7 +57,7 @@ def test_direct_candidate_rejection_rejects_unrelated_failures(monkeypatch, vali
         tasks.append((_VALIDATION_TASK, "Image pull failed"))
     client = SimpleNamespace(get_run=lambda _: _failed_kfp_run(*tasks))
     monkeypatch.setattr(kfp_run_state, "_failed_tasks_poll_timeout", lambda: 0.0)
-    monkeypatch.setattr(utils, "append_failed_task_pod_logs_safe", lambda *args, **kwargs: None)
+    monkeypatch.setattr(utils, "append_failed_task_pod_logs_safe", lambda *args, **kwargs: [])
 
     expected = "expected 'embedding_models" if validator_failed else f"expected {_VALIDATION_TASK} to fail"
     with pytest.raises(AssertionError, match=expected):
@@ -66,12 +66,59 @@ def test_direct_candidate_rejection_rejects_unrelated_failures(monkeypatch, vali
         )
 
 
+@pytest.mark.parametrize("backend", ["tekton", "argo"])
+@pytest.mark.parametrize("message_source", ["named-pod", "other-pod", "log-api-error"])
+def test_direct_candidate_rejection_matches_only_named_pod_logs(monkeypatch, backend, message_source) -> None:
+    other_task = f"{_VALIDATION_TASK}-other"
+
+    def failed_pod(name, task):
+        labels = {"tekton.dev/pipelineTask": task} if backend == "tekton" else {}
+        annotations = {"workflows.argoproj.io/node-name": f"wf.root.{task}.executor(1)"} if backend == "argo" else {}
+        return SimpleNamespace(
+            metadata=SimpleNamespace(name=name, labels=labels, annotations=annotations),
+            status=SimpleNamespace(phase="Failed", container_statuses=[]),
+            spec=SimpleNamespace(containers=[SimpleNamespace(name="main")]),
+        )
+
+    pods = [failed_pod("executor-a", _VALIDATION_TASK), failed_pod("executor-b", other_task)]
+
+    def read_log(name, **kwargs):
+        if name == "executor-b" or message_source == "named-pod":
+            return _VALIDATION_ERROR
+        if message_source == "log-api-error":
+            raise RuntimeError(_VALIDATION_ERROR)
+        return "Validator exited without reporting a validation error"
+
+    core = SimpleNamespace(
+        list_namespaced_pod=lambda *, label_selector, **kwargs: SimpleNamespace(
+            items=pods if label_selector == "pipeline/runid=run-id" else []
+        ),
+        read_namespaced_pod_log=read_log,
+    )
+    monkeypatch.setattr(k8s_utils, "make_k8s_core_api_from_config", lambda _: core)
+    client = SimpleNamespace(get_run=lambda _: _failed_kfp_run((_VALIDATION_TASK, ""), (other_task, "")))
+    config = {"rhoai_project": "project"}
+
+    if message_source == "named-pod":
+        utils._assert_expected_task_failure(
+            client, "run-id", config, task_name=_VALIDATION_TASK, error_message=_VALIDATION_ERROR
+        )
+    else:
+        with pytest.raises(AssertionError, match=f"from {_VALIDATION_TASK}") as failure:
+            utils._assert_expected_task_failure(
+                client, "run-id", config, task_name=_VALIDATION_TASK, error_message=_VALIDATION_ERROR
+            )
+        assert f"--- Pod: executor-b (phase: Failed) ---\n[container: main]\n{_VALIDATION_ERROR}" in str(failure.value)
+
+
 @pytest.mark.parametrize(("inference_pattern", "generation_secret", "indexing_overrides", "expected_error"), [
     ("Pattern2", "generate", {}, "one pattern directory"),
     ("Pattern1", "embed", {}, "direct generation binding"),
     ("Pattern1", "generate", {"embedding_model_secret_name": "other"}, "indexing blueprint.*use Secret"),
     ("Pattern1", "generate", {"embedding_model_base_url": "https://embed.example.invalid/v1"}, "obsolete inputs"),
     ("Pattern1", "generate", {"generation_model_base_url": "https://generate.example.invalid/v1"}, "obsolete inputs"),
+    ("Pattern1", "generate", {"maas_secret_name": "maas"}, "maas_secret_name to be absent or empty"),
+    ("Pattern1", "generate", {"maas_secret_name": ""}, None),
     ("Pattern1", "generate", {}, None),
 ])
 def test_validates_direct_bindings_and_indexing_blueprint(

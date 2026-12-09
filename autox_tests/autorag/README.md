@@ -76,7 +76,7 @@ Pass tags via `--tags` / `-t` on the CLI or set `AUTORAG_FUNCTIONAL_TESTS_TAGS` 
 
 Create two Secrets in `RHOAI_PROJECT_NAME`, one for embedding and one for generation. Store the full API base URL, including any gateway path, in `OPENAI_BASE_URL` and the served model ID in `OPENAI_MODEL`. Add `OPENAI_API_KEY` if the endpoint requires authentication. Set `EMBEDDING_MODEL_SECRET_NAME` and `GENERATION_MODEL_SECRET_NAME` to the two Secret names in `.env.rag`. MaaS scenarios use `MAAS_SECRET_NAME`.
 
-Set `VECTOR_DB_SECRET_NAME` to a configured Milvus or PGVector Secret and `RHOAI_NOTEBOOK_RUNNER_IMAGE` to a notebook runner image. For `TC-P-10`, point `INPUT_DATA_BUCKET_NAME`, `TEST_DATA_BUCKET_NAME`, and `RHOAI_TEST_ARTIFACTS_BUCKET` at the same accessible bucket. The runner sets `AWS_S3_BUCKET` to the artifact bucket, and the generated indexing notebook uses that bucket for both the Summit documents and the benchmark. The harness can create the shared S3 connection Secret and leaves it in the namespace. If you already provisioned it, set `RHOAI_SKIP_S3_SECRET_SETUP=true` to bypass that step.
+Set `VECTOR_DB_SECRET_NAME` to a configured Milvus or PGVector Secret. For `TC-P-10`, set `RHOAI_NOTEBOOK_RUNNER_IMAGE` to a notebook runner image and point `INPUT_DATA_BUCKET_NAME`, `TEST_DATA_BUCKET_NAME`, and `RHOAI_TEST_ARTIFACTS_BUCKET` at the same accessible bucket. The runner sets `AWS_S3_BUCKET` to the artifact bucket, and the generated indexing notebook uses that bucket for both the Summit documents and the benchmark. The harness can create the shared S3 connection Secret and leaves it in the namespace. If you already provisioned it, set `RHOAI_SKIP_S3_SECRET_SETUP=true` to bypass that step.
 
 Use a build that includes the direct-model support and Secret-based indexing endpoints from pipelines-components PR #386. The compiled optimization spec has `embedding_model_secret_name` and `generation_model_secret_name` inputs and a `validate-optimization-models` task. [PR #386](https://github.com/opendatahub-io/pipelines-components/pull/386)
 
@@ -96,12 +96,12 @@ Use a build that includes the direct-model support and Secret-based indexing end
 
 | Scenario | Expected outcome |
 |---|---|
-| `TC-P-10` | KFP reports `SUCCEEDED` with a limit of four patterns and `unitxt:answer_correctness`. The selected `pattern.json` records both direct Secret bindings and uses the embedding Secret name in its indexing blueprint. One Kubernetes Job executes the matching indexing and inference notebooks in order, including the inference query. |
-| `TC-F-5` | KFP accepts the submission with `embedding_models: ["unexpected-candidate"]` and the run reaches `FAILED`. The `validate-optimization-models` task fails and the task error or failed-pod logs contain `embedding_models must be empty for direct models.` |
+| `TC-P-10` | KFP reports `SUCCEEDED` with a limit of four patterns and `unitxt:answer_correctness`. The selected `pattern.json` records both direct Secret bindings and uses the embedding Secret name in its indexing blueprint, with `maas_secret_name` absent or empty. One Kubernetes Job executes the matching indexing and inference notebooks in order, including the inference query. |
+| `TC-F-5` | KFP accepts the submission with `embedding_models: ["unexpected-candidate"]` and the run reaches `FAILED`. The `validate-optimization-models` task fails and its task error or pod logs contain `embedding_models must be empty for direct models.` |
 
 #### Standalone indexing (`IDX-P-4`)
 
-Reuse `EMBEDDING_MODEL_SECRET_NAME` and the Milvus or PGVector Secret in `VECTOR_DB_SECRET_NAME`. Set `AUTORAG_INDEXING_EMBEDDING_MODEL_ID` to the embedding Secret's `OPENAI_MODEL` value. Indexing reads the endpoint URL from the Secret and detects the model's vector width and context length.
+Reuse `EMBEDDING_MODEL_SECRET_NAME` and the Milvus or PGVector Secret in `VECTOR_DB_SECRET_NAME`. Set `AUTORAG_INDEXING_DIRECT_EMBEDDING_MODEL_ID` to the embedding Secret's `OPENAI_MODEL` value. Use `AUTORAG_INDEXING_EMBEDDING_MODEL_ID` for MaaS indexing scenarios. Indexing reads the endpoint URL from the Secret and detects the model's vector width and context length.
 
 Configure `INPUT_DATA_BUCKET_NAME` for the Summit documents and `RHOAI_TEST_ARTIFACTS_BUCKET` for the indexing report. Use a Documents Indexing pipeline build from PR #386 that supports automatic embedding capability detection. In managed mode, select it with `RHOAI_MANAGED_PIPELINE_AUTORAG_INDEXING`, which defaults to `documents-indexing-pipeline`. In package mode, set `RHOAI_USE_MANAGED_PIPELINES=false` and set `AUTORAG_INDEXING_PIPELINE_PATH` to its compiled YAML.
 

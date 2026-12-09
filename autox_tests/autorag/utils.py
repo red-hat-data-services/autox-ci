@@ -39,8 +39,7 @@ def _run_pipeline_and_wait(client, pipeline_target, arguments, timeout):
 def _collect_failure_details(client, run_id, config=None):
     """Collect failure details from a failed pipeline run via the Kubernetes API.
 
-    Uses the Kubernetes client to find pods for failed pipeline tasks (via Tekton
-    labels such as ``tekton.dev/pipelineTask``) and fetches their logs. Task-level
+    Uses the Kubernetes client to find failed pods in the run and fetches their logs. Task-level
     metadata is still pulled from the KFP v2 API for context.
 
     Args:
@@ -102,7 +101,6 @@ def _collect_failure_details(client, run_id, config=None):
     except Exception as e:
         lines.append(f"\n[Could not fetch run details from KFP API: {e}]")
 
-    # Fetch logs from failed pods only (Tekton-backed managed pipelines)
     if config:
         append_failed_task_pod_logs_safe(
             lines,
@@ -129,10 +127,12 @@ def _assert_expected_task_failure(client, run_id, config, *, task_name, error_me
         return
 
     lines: list[str] = []
-    append_failed_task_pod_logs_safe(lines, run_id, config, list(failed_tasks), logger=logger)
+    task_logs = append_failed_task_pod_logs_safe(
+        lines, run_id, config, list(failed_tasks), task_name=task_name, logger=logger
+    )
     pod_diagnostics = "\n".join(lines)
     logger.info("%s", pod_diagnostics)
-    assert error_message in pod_diagnostics, (
+    assert any(error_message in log for log in task_logs), (
         f"Run {run_id} expected {error_message!r} from {task_name}. "
         f"KFP task error: {task_error or '(none)'}\n{pod_diagnostics}"
     )
@@ -501,6 +501,9 @@ def _validate_direct_model_pattern(s3_client, bucket, indexing_key, inference_ke
     parameters = pattern.get("indexing", {}).get("pipeline_spec", {}).get("parameters", {})
     assert parameters.get("embedding_model_secret_name") == model_secrets["embedding"], (
         f"Expected the indexing blueprint in {pattern_key} to use Secret {model_secrets['embedding']!r}"
+    )
+    assert parameters.get("maas_secret_name", "") == "", (
+        f"Expected maas_secret_name to be absent or empty in the direct indexing blueprint in {pattern_key}"
     )
     removed_inputs = {"embedding_model_base_url", "generation_model_base_url"} & parameters.keys()
     assert not removed_inputs, (

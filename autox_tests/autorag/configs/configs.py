@@ -27,6 +27,7 @@ _DIRECT_MODEL_SECRET_FIELDS = (
     "generation_model_secret_name",
 )
 _INDEXING_EMBEDDING_MODEL_ID_ENV = "AUTORAG_INDEXING_EMBEDDING_MODEL_ID"
+_INDEXING_DIRECT_EMBEDDING_MODEL_ID_ENV = "AUTORAG_INDEXING_DIRECT_EMBEDDING_MODEL_ID"
 
 
 def _resolve_model_list(value: str | list[str] | None, env_name: str) -> list[str] | None:
@@ -243,7 +244,8 @@ class IndexingTestConfig:
         tags: Optional list of tags for filtering (e.g. ["smoke", "indexing"]).
         expected_result: "pass" or "fail" — whether the pipeline run should succeed.
         embedding_model_id: Model ID served by the embedding endpoint. Use "env" to read from
-            the ``AUTORAG_INDEXING_EMBEDDING_MODEL_ID`` env var.
+            ``AUTORAG_INDEXING_DIRECT_EMBEDDING_MODEL_ID`` for direct scenarios or
+            ``AUTORAG_INDEXING_EMBEDDING_MODEL_ID`` for MaaS scenarios.
         use_direct_models: Use the direct embedding Secret for vector indexing.
         foundation_model_id: Generation model ID used by Neo4j graph extraction. Use
             "env" to read ``AUTORAG_INDEXING_FOUNDATION_MODEL_ID``.
@@ -298,7 +300,7 @@ class IndexingTestConfig:
             "EMBEDDING_MODEL_SECRET_NAME": base_config.get("embedding_model_secret_name"),
         }
         if self.embedding_model_id == "env":
-            settings[_INDEXING_EMBEDDING_MODEL_ID_ENV] = os.getenv(_INDEXING_EMBEDDING_MODEL_ID_ENV)
+            settings[_INDEXING_DIRECT_EMBEDDING_MODEL_ID_ENV] = os.getenv(_INDEXING_DIRECT_EMBEDDING_MODEL_ID_ENV)
         return [name for name, value in settings.items() if not (value or "").strip()]
 
     def get_pipeline_arguments(self, base_config: dict) -> dict[str, Any]:
@@ -311,16 +313,19 @@ class IndexingTestConfig:
             Pipeline arguments dict ready for KFP submission.
 
         Raises:
-            EnvironmentError: When embedding_model_id is "env" and
-                AUTORAG_INDEXING_EMBEDDING_MODEL_ID is not set.
+            EnvironmentError: When embedding_model_id is "env" and the model ID
+                environment variable for the scenario's mode is unset or blank.
         """
         embedding_model_id = self.embedding_model_id
         if embedding_model_id == "env":
-            embedding_model_id = os.getenv(_INDEXING_EMBEDDING_MODEL_ID_ENV)
-            if embedding_model_id is None:
+            env_name = (
+                _INDEXING_DIRECT_EMBEDDING_MODEL_ID_ENV if self.use_direct_models else _INDEXING_EMBEDDING_MODEL_ID_ENV
+            )
+            embedding_model_id = (os.getenv(env_name) or "").strip()
+            if not embedding_model_id:
                 raise EnvironmentError(
-                    "AUTORAG_INDEXING_EMBEDDING_MODEL_ID env variable must be set "
-                    "for indexing pipeline tests that use embedding_model_id: \"env\"."
+                    f"{env_name} env variable must be set "
+                    'for indexing pipeline tests that use embedding_model_id: "env".'
                 )
 
         foundation_model_id = self.foundation_model_id

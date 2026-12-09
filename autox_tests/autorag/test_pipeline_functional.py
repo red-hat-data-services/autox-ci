@@ -13,7 +13,7 @@ Passing criteria for expected-pass tests (from RHAIENG-4142):
 - At least 1 pattern is generated
 - All desired artifacts exist (indexing notebook, inference notebook, evaluation_results.json, pattern.json)
 - Every uploaded input document has extracted text (no document silently skipped, RHOAIENG-91789)
-- The selected indexing and inference notebooks execute in Kubernetes Jobs.
+- When run_notebook is enabled, the selected indexing and inference notebooks execute in a Kubernetes Job.
 """
 
 import logging
@@ -145,12 +145,12 @@ class TestAutoRAGFunctional:
         direct_model_secrets = None
         if test_scenario_config.use_direct_models:
             if not s3_client_functional or not artifact_bucket:
-                pytest.fail("Direct-model notebook validation requires S3 access and RHOAI_TEST_ARTIFACTS_BUCKET")
-            if not notebook_runner_image():
-                pytest.fail(f"Direct-model notebook validation requires {RHOAI_NOTEBOOK_RUNNER_IMAGE_ENV}")
+                pytest.fail("Direct-model artifact validation requires S3 access and RHOAI_TEST_ARTIFACTS_BUCKET")
             direct_model_secrets = {
                 role: arguments[f"{role}_model_secret_name"] for role in ("embedding", "generation")
             }
+        if test_scenario_config.run_notebook and direct_model_secrets and not notebook_runner_image():
+            pytest.fail(f"Direct-model notebook execution requires {RHOAI_NOTEBOOK_RUNNER_IMAGE_ENV}")
 
         run_id, detail = _run_pipeline_and_wait(
             kfp_client_functional,
@@ -214,18 +214,21 @@ class TestAutoRAGFunctional:
             test_scenario_config,
         )
 
-        if test_scenario_config.run_notebook or direct_model_secrets:
-            indexing_notebook_key, inference_notebook_key = _pick_best_pattern_notebooks(
-                s3_client_functional, artifact_bucket, artifacts
+        if not (test_scenario_config.run_notebook or direct_model_secrets):
+            return
+
+        indexing_notebook_key, inference_notebook_key = _pick_best_pattern_notebooks(
+            s3_client_functional, artifact_bucket, artifacts
+        )
+        if direct_model_secrets:
+            _validate_direct_model_pattern(
+                s3_client_functional,
+                artifact_bucket,
+                indexing_notebook_key,
+                inference_notebook_key,
+                direct_model_secrets,
             )
-            if direct_model_secrets:
-                _validate_direct_model_pattern(
-                    s3_client_functional,
-                    artifact_bucket,
-                    indexing_notebook_key,
-                    inference_notebook_key,
-                    direct_model_secrets,
-                )
+        if test_scenario_config.run_notebook:
             _download_and_execute_notebooks(
                 s3_client_functional,
                 artifact_bucket,

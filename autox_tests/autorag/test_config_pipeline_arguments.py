@@ -1,7 +1,12 @@
 """Unit tests for AutoRAG scenario-to-pipeline argument mapping."""
 
+from dataclasses import replace
+from types import SimpleNamespace
+from unittest.mock import Mock
+
 import pytest
 
+from autox_tests.autorag import test_pipeline_functional as optimization
 from autox_tests.autorag.configs.configs import (
     get_indexing_configs_for_run,
     get_test_configs_for_run,
@@ -30,6 +35,7 @@ def _clear_scenario_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("AUTORAG_EMBEDDING_MODELS", '["embedding-model"]')
     monkeypatch.setenv("AUTORAG_GENERATION_MODELS", '["generation-model"]')
     monkeypatch.setenv("AUTORAG_INDEXING_EMBEDDING_MODEL_ID", "embedding-model")
+    monkeypatch.setenv("AUTORAG_INDEXING_DIRECT_EMBEDDING_MODEL_ID", "direct-embedding-model")
     monkeypatch.setenv("AUTORAG_INDEXING_FOUNDATION_MODEL_ID", "generation-model")
 
 
@@ -118,6 +124,44 @@ def test_direct_model_scenario_payload(pass_type, scenario_id) -> None:
         assert scenario.expected_error == "embedding_models must be empty for direct models."
 
 
+@pytest.mark.parametrize(("run_notebook", "runner_image"), [(False, ""), (True, ""), (True, "runner:latest")])
+def test_direct_optimization_honors_run_notebook(monkeypatch, run_notebook, runner_image) -> None:
+    scenario, = get_test_configs_for_run("positive", tags=["direct-openai"])
+    scenario = replace(scenario, run_notebook=run_notebook)
+    monkeypatch.setenv("RHOAI_NOTEBOOK_RUNNER_IMAGE", runner_image)
+    submit = Mock(return_value=("run-id", SimpleNamespace(state="SUCCEEDED")))
+    validate_pattern = Mock()
+    execute_notebooks = Mock()
+    artifacts = {
+        "pattern_keys": ["pattern/pattern.json"],
+        "indexing_notebook_keys": ["pattern/indexing.ipynb"],
+        "inference_notebook_keys": ["pattern/inference.ipynb"],
+        "evaluation_results_keys": ["evaluation_results.json"],
+        "leaderboard_keys": [],
+    }
+    monkeypatch.setattr(optimization, "_run_pipeline_and_wait", submit)
+    monkeypatch.setattr(optimization, "_validate_artifacts_in_s3", Mock(return_value=artifacts))
+    monkeypatch.setattr(optimization, "validate_extracted_documents", Mock())
+    monkeypatch.setattr(optimization, "_validate_direct_model_pattern", validate_pattern)
+    monkeypatch.setattr(optimization, "_download_and_execute_notebooks", execute_notebooks)
+
+    config = dict(_BASE, s3_bucket_artifacts="artifacts", embedding_model_secret_name="embed",
+                  generation_model_secret_name="generate")
+    run = optimization.TestAutoRAGFunctional().test_autorag_pipeline_functional_positive
+    args = (scenario, config, Mock(), SimpleNamespace(artifact_prefix="optimization"), 60, Mock(), Mock(), None)
+    if run_notebook and not runner_image:
+        with pytest.raises(pytest.fail.Exception, match="RHOAI_NOTEBOOK_RUNNER_IMAGE"):
+            run(*args)
+        submit.assert_not_called()
+        return
+
+    run(*args)
+
+    submit.assert_called_once()
+    validate_pattern.assert_called_once()
+    assert execute_notebooks.call_count == int(run_notebook)
+
+
 def test_neo4j_scenario_uses_its_dedicated_database_secret(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -159,14 +203,18 @@ def test_neo4j_indexing_scenario_uses_its_dedicated_database_secret(
     assert scenario.expected_vector_provider == "neo4j"
 
 
-def test_direct_indexing_scenario_payload() -> None:
+def test_indexing_scenarios_use_mode_specific_model_ids() -> None:
     scenario, = get_indexing_configs_for_run("positive", tags=["direct-openai"])
     assert scenario.id == "IDX-P-4"
+    maas = next(c for c in get_indexing_configs_for_run("positive") if c.id == "IDX-P-1")
     config = dict(_BASE, embedding_model_secret_name="embed")
 
+    assert scenario.missing_model_env_vars(config) == []
+    assert maas.missing_model_env_vars(config) == []
+    assert maas.get_pipeline_arguments(config)["embedding_model_id"] == "embedding-model"
     assert scenario.get_pipeline_arguments(config) == {
         "db_secret_name": "standard-vector-db",
-        "embedding_model_id": "embedding-model",
+        "embedding_model_id": "direct-embedding-model",
         "embedding_model_secret_name": "embed",
         "input_data_secret_name": "input-s3",
         "input_data_bucket_name": "input-bucket",
@@ -175,13 +223,19 @@ def test_direct_indexing_scenario_payload() -> None:
     }
 
 
-def test_direct_indexing_checks_prerequisites_before_upload(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("direct_model_id", [None, " "])
+def test_direct_indexing_checks_prerequisites_before_upload(monkeypatch, direct_model_id) -> None:
     scenario, = get_indexing_configs_for_run("positive", tags=["direct-openai"])
-    monkeypatch.delenv("AUTORAG_INDEXING_EMBEDDING_MODEL_ID")
+    if direct_model_id is None:
+        monkeypatch.delenv("AUTORAG_INDEXING_DIRECT_EMBEDDING_MODEL_ID")
+    else:
+        monkeypatch.setenv("AUTORAG_INDEXING_DIRECT_EMBEDDING_MODEL_ID", direct_model_id)
 
     assert scenario.missing_model_env_vars(_BASE) == [
-        "EMBEDDING_MODEL_SECRET_NAME", "AUTORAG_INDEXING_EMBEDDING_MODEL_ID",
+        "EMBEDDING_MODEL_SECRET_NAME", "AUTORAG_INDEXING_DIRECT_EMBEDDING_MODEL_ID",
     ]
+    with pytest.raises(EnvironmentError, match="AUTORAG_INDEXING_DIRECT_EMBEDDING_MODEL_ID"):
+        scenario.get_pipeline_arguments(dict(_BASE, embedding_model_secret_name="embed"))
 
 
 @pytest.mark.parametrize("binding_secret", ["embed", "other"])
