@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
 
 import pytest
 from kubernetes import client as k8s_client
 
+from autox_tests.autorag.utils import _download_and_execute_notebooks
 from autox_tests.lib import notebooks
 
 pytestmark = pytest.mark.config
@@ -24,6 +26,39 @@ class _BatchApi:
 
     def delete_namespaced_job(self, **kwargs):
         return None
+
+
+def test_autorag_job_injects_role_specific_direct_model_secrets(monkeypatch: pytest.MonkeyPatch) -> None:
+    batch_api = _BatchApi()
+    monkeypatch.setenv("RHOAI_NOTEBOOK_RUNNER_IMAGE", "example.invalid/notebook:latest")
+    monkeypatch.delenv("RHOAI_NOTEBOOK_PIP_SECRET_NAME", raising=False)
+    monkeypatch.delenv("RHOAI_NOTEBOOK_DOCLING_SECRET_NAME", raising=False)
+    monkeypatch.setattr(
+        notebooks, "make_k8s_core_api_from_config",
+        lambda config: SimpleNamespace(api_client=object()),
+    )
+    monkeypatch.setattr(k8s_client, "BatchV1Api", lambda *args, **kwargs: batch_api)
+    notebook_keys = ["Pattern1/indexing.ipynb", "Pattern1/inference.ipynb"]
+
+    _download_and_execute_notebooks(
+        None, "artifacts", notebook_keys,
+        config={"rhoai_project": "test-project", "s3_secret_name": "s3", "maas_secret_name": "maas"},
+        db_secret_name="vector",
+        direct_model_secrets={"embedding": "embed-secret", "generation": "generate-secret"},
+    )
+
+    container, = batch_api.job.spec.template.spec.containers
+    assert [source.secret_ref.name for source in container.env_from] == ["s3", "vector"]
+    env = {var.name: var for var in container.env}
+    assert json.loads(env["NOTEBOOK_S3_KEYS"].value) == notebook_keys
+    assert env["NOTEBOOK_INJECT_MOCK_INPUT"].value == "true"
+    assert env["NOTEBOOK_S3_BUCKET"].value == "artifacts"
+    for role, secret in [("EMBEDDING", "embed-secret"), ("GENERATION", "generate-secret")]:
+        for key in ("OPENAI_BASE_URL", "OPENAI_MODEL", "OPENAI_API_KEY"):
+            variable = env[f"{role}_{key}"]
+            assert variable.value is None
+            ref = variable.value_from.secret_key_ref
+            assert (ref.name, ref.key, ref.optional) == (secret, key, key == "OPENAI_API_KEY")
 
 
 @pytest.mark.parametrize(

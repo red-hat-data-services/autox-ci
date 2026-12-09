@@ -25,7 +25,7 @@ import pytest
 from autox_tests.lib.k8s_utils import add_kubeconfig_to_config
 from autox_tests.lib.s3_data import list_s3_objects, read_s3_json
 
-from .conftest import get_indexing_functional_config
+from .conftest import get_indexing_functional_config, scenario_params
 from .configs.configs import IndexingTestConfig, get_indexing_configs_for_run
 from autox_tests.lib.kfp_run_state import _get_run_state, _run_failed, _run_succeeded
 from .utils import (
@@ -37,8 +37,6 @@ from .utils import (
 logger = logging.getLogger(__name__)
 
 INDEXING_FUNCTIONAL_CONFIG = get_indexing_functional_config()
-INDEXING_POSITIVE_CONFIGS = get_indexing_configs_for_run(pass_type="positive")
-INDEXING_NEGATIVE_CONFIGS = get_indexing_configs_for_run(pass_type="negative")
 
 _EXPECTED_FAIL_TIMEOUT_CAP = 600
 
@@ -71,7 +69,10 @@ def _fetch_indexing_report(
         )
 
     report_key = next(
-        (obj["Key"] for obj in objects if "indexing_report" in obj["Key"].lower()),
+        (
+            obj["Key"] for obj in objects
+            if obj["Key"].rsplit("/", 1)[-1] in {"indexing_report", "indexing_report.json"}
+        ),
         None,
     )
     if report_key is None:
@@ -86,7 +87,7 @@ def _fetch_indexing_report(
     return report
 
 
-def _assert_indexing_report(report: dict, test_config: "IndexingTestConfig") -> None:
+def _assert_indexing_report(report: dict, test_config: IndexingTestConfig, arguments: dict) -> None:
     """Assert correctness of the indexing_report.json produced by the pipeline."""
     tid = test_config.id
     vsb = report.get("settings", {}).get("store_binding", {})
@@ -142,17 +143,28 @@ def _assert_indexing_report(report: dict, test_config: "IndexingTestConfig") -> 
             f"expected {expected_provider!r}"
         )
 
-    expected_model_id = test_config.embedding_model_id
-    if expected_model_id == "env":
-        expected_model_id = os.getenv("AUTORAG_INDEXING_EMBEDDING_MODEL_ID")
-        if expected_model_id is None:
-            pytest.skip(
-                f"[{tid}] AUTORAG_INDEXING_EMBEDDING_MODEL_ID not set — cannot assert embedding model"
-            )
+    expected_model_id = arguments["embedding_model_id"]
     assert emb.get("model_id") == expected_model_id, (
         f"[{tid}] embedding model_id mismatch: got {emb.get('model_id')!r}, "
         f"expected {expected_model_id!r}"
     )
+    if test_config.use_direct_models:
+        assert provider_type in {"milvus", "pgvector"}, (
+            f"[{tid}] Expected Milvus or PGVector for direct vector indexing, got {provider_type!r}"
+        )
+        assert report.get("completed") == report["total_documents"], (
+            f"[{tid}] Completed {report.get('completed')} of {report['total_documents']} documents"
+        )
+        binding = emb.get("binding") or {}
+        expected_binding = {
+            "type": "direct",
+            "secret_name": arguments["embedding_model_secret_name"],
+        }
+        for field, expected in expected_binding.items():
+            assert binding.get(field) == expected, (
+                f"[{tid}] Embedding binding {field}: got {binding.get(field)!r}, expected {expected!r}"
+            )
+        assert binding.get("base_url"), f"[{tid}] Direct embedding binding is missing its endpoint URL"
 
     if test_config.chunk_size is not None:
         assert chk.get("chunk_size") == test_config.chunk_size, (
@@ -174,7 +186,7 @@ def _assert_indexing_report(report: dict, test_config: "IndexingTestConfig") -> 
     reason=(
         "Indexing pipeline env incomplete "
         "(RHOAI_URL or RHOAI_KFP_URL, RHOAI_TOKEN, INPUT_DATA_BUCKET_NAME, "
-        "MAAS_SECRET_NAME, VECTOR_DB_SECRET_NAME; see autox_tests/.env.rag.example)"
+        "VECTOR_DB_SECRET_NAME; see autox_tests/.env.rag.example)"
     ),
 )
 class TestAutoRAGIndexingFunctional:
@@ -183,8 +195,7 @@ class TestAutoRAGIndexingFunctional:
     @pytest.mark.negative
     @pytest.mark.parametrize(
         "test_config",
-        INDEXING_NEGATIVE_CONFIGS,
-        ids=[c.id for c in INDEXING_NEGATIVE_CONFIGS],
+        scenario_params(get_indexing_configs_for_run("negative"), INDEXING_FUNCTIONAL_CONFIG),
     )
     def test_indexing_pipeline_functional_negative(
         self,
@@ -261,8 +272,7 @@ class TestAutoRAGIndexingFunctional:
     @pytest.mark.positive
     @pytest.mark.parametrize(
         "test_config",
-        INDEXING_POSITIVE_CONFIGS,
-        ids=[c.id for c in INDEXING_POSITIVE_CONFIGS],
+        scenario_params(get_indexing_configs_for_run("positive"), INDEXING_FUNCTIONAL_CONFIG),
     )
     def test_indexing_pipeline_functional_positive(
         self,
@@ -290,6 +300,9 @@ class TestAutoRAGIndexingFunctional:
             pytest.fail("Indexing pipeline functional test prerequisites not available")
 
         arguments = test_config.get_pipeline_arguments(indexing_functional_env_config)
+        bucket = indexing_functional_env_config.get("s3_bucket_artifacts")
+        if test_config.use_direct_models and (not s3_client_indexing_functional or not bucket):
+            pytest.fail("Direct indexing report validation requires S3 access and RHOAI_TEST_ARTIFACTS_BUCKET")
 
         start = time.monotonic()
         run_id, detail = _run_pipeline_and_wait(
@@ -299,7 +312,6 @@ class TestAutoRAGIndexingFunctional:
             pipeline_run_timeout,
         )
         elapsed = time.monotonic() - start
-        bucket = (indexing_functional_env_config or {}).get("s3_bucket_artifacts")
         if bucket:
             s3_cleanup_tracker.track_artifact_prefix(
                 bucket, f"{indexing_pipeline_run_target.artifact_prefix}/{run_id}"
@@ -335,4 +347,4 @@ class TestAutoRAGIndexingFunctional:
             test_config.id,
         )
         if report is not None:
-            _assert_indexing_report(report, test_config)
+            _assert_indexing_report(report, test_config, arguments)

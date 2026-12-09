@@ -600,6 +600,20 @@ def _containers_to_log(pod) -> list[str]:
     return [c.name for c in (pod.spec.containers or [])]
 
 
+def _pod_belongs_to_task(pod, task_name: str) -> bool:
+    labels = pod.metadata.labels or {}
+    tekton_task = labels.get("tekton.dev/pipelineTask")
+    if tekton_task is not None:
+        return tekton_task == task_name
+
+    # Argo's node-name annotation identifies the component even when the pod
+    # name uses the shared executor template. Retries append an attempt index.
+    annotations = pod.metadata.annotations or {}
+    node_name = annotations.get("workflows.argoproj.io/node-name", "")
+    node_name = re.sub(r"\(\d+\)$", "", node_name)
+    return node_name.endswith((f".{task_name}", f".{task_name}.executor"))
+
+
 def append_failed_task_pod_logs(
     lines: list[str],
     run_id: str,
@@ -607,9 +621,13 @@ def append_failed_task_pod_logs(
     failed_task_names: list[str] | None = None,
     *,
     tail_lines: int | None = -1,
+    task_name: str | None = None,
     logger=None,
-) -> None:
+) -> list[str]:
     """Fetch logs from failed pods in a pipeline run and append them to *lines*.
+
+    Return the raw log messages from pods associated with *task_name*, if given.
+    The failed task names from KFP are used for run discovery.
 
     Raises:
         Exception: Kubernetes API errors are propagated to caller for logging.
@@ -620,7 +638,7 @@ def append_failed_task_pod_logs(
     namespace = config.get("rhoai_project")
     if not namespace:
         lines.append("\n[Missing rhoai_project (namespace); skipping pod log fetch]")
-        return
+        return []
 
     lines.append(f"\n[Querying pod logs in namespace: {namespace}]")
 
@@ -630,7 +648,7 @@ def append_failed_task_pod_logs(
             "\n[Missing temp_kubeconfig_path or (rhoai_token + rhoai_kfp_url); "
             "skipping pod log fetch]"
         )
-        return
+        return []
 
     run_pods = _list_run_pods(v1, namespace, run_id, failed_task_names or [], logger)
     if not run_pods:
@@ -641,14 +659,18 @@ def append_failed_task_pod_logs(
             else ""
         )
         lines.append(f"\n[No failed pods found for run {run_id!r}; {hint}]")
-        return
+        return []
 
     tail_desc = f"last {tail_lines} lines" if tail_lines else "full log"
     lines.append("\n\nPOD LOGS FOR FAILED PODS:")
     lines.append("-" * 80)
     lines.append(f"Failed pods: {len(run_pods)} ({tail_desc} per container)")
-    pod_logs = fetch_logs_from_pods(v1, namespace, run_pods, tail_lines=tail_lines)
-    lines.append(pod_logs)
+
+    task_logs: list[str] = []
+    for pod in run_pods:
+        raw_logs = task_logs if task_name and _pod_belongs_to_task(pod, task_name) else None
+        lines.extend(_fetch_pod_log_lines(v1, namespace, pod, tail_lines=tail_lines, raw_logs=raw_logs))
+    return task_logs
 
 
 def append_failed_task_pod_logs_safe(
@@ -658,8 +680,9 @@ def append_failed_task_pod_logs_safe(
     failed_task_names: list[str] | None = None,
     *,
     tail_lines: int | None = -1,
+    task_name: str | None = None,
     logger=None,
-) -> None:
+) -> list[str]:
     """Safe wrapper for append_failed_task_pod_logs with kubernetes availability check.
 
     Handles kubernetes package availability and exception logging internally.
@@ -670,7 +693,11 @@ def append_failed_task_pod_logs_safe(
         config: Functional config dict
         failed_task_names: List of failed task names from KFP API
         tail_lines: Number of log lines to fetch (-1 uses env default)
+        task_name: Task whose raw pod logs should be returned
         logger: Optional logger for exception logging
+
+    Returns:
+        Raw logs from the named task's pods, or an empty list if unavailable.
     """
     try:
         import kubernetes  # noqa: F401
@@ -679,20 +706,23 @@ def append_failed_task_pod_logs_safe(
             "\n[kubernetes package not available for pod log fetch. "
             "Install with: pip install kubernetes]"
         )
-        return
+        return []
 
     try:
-        append_failed_task_pod_logs(
+        return append_failed_task_pod_logs(
             lines,
             run_id,
             config,
             failed_task_names,
             tail_lines=tail_lines,
+            task_name=task_name,
+            logger=logger,
         )
     except Exception as e:
         lines.append(f"\n[Could not fetch pod logs: {e}]")
         if logger:
             logger.exception("Failed to fetch pod logs for run %s", run_id)
+        return []
 
 
 def fetch_logs_from_pods(
@@ -713,22 +743,17 @@ def fetch_logs_from_pods(
         return "[No pods to fetch logs from]"
     lines = []
     for pod in pods:
-        pod_name = pod.metadata.name
-        phase = pod.status.phase if pod.status else "unknown"
-        lines.append(f"\n--- Pod: {pod_name} (phase: {phase}) ---")
-        lines.extend(
-            _fetch_container_logs_for_pod(
-                v1, namespace, pod_name, pod, tail_lines=tail_lines
-            )
-        )
+        lines.extend(_fetch_pod_log_lines(v1, namespace, pod, tail_lines=tail_lines))
     return "\n".join(lines)
 
 
-def _fetch_container_logs_for_pod(
-    v1, namespace: str, pod_name: str, pod, *, tail_lines: int | None
+def _fetch_pod_log_lines(
+    v1, namespace: str, pod, *, tail_lines: int | None, raw_logs: list[str] | None = None
 ) -> list[str]:
-    """Return formatted log lines for all containers in a pod."""
-    lines: list[str] = []
+    """Format a pod's logs and append successful log reads to *raw_logs*, if given."""
+    pod_name = pod.metadata.name
+    phase = pod.status.phase if pod.status else "unknown"
+    lines = [f"\n--- Pod: {pod_name} (phase: {phase}) ---"]
     containers = _containers_to_log(pod)
     if not containers:
         lines.append("[no containers]")
@@ -757,6 +782,8 @@ def _fetch_container_logs_for_pod(
             log = v1.read_namespaced_pod_log(**log_kwargs)
             lines.append(f"[container: {container_name}]")
             lines.append(log if log else "(empty)")
+            if log and raw_logs is not None:
+                raw_logs.append(log)
         except Exception as e:
             lines.append(
                 f"[container: {container_name}] error fetching current logs: {e}"
@@ -767,6 +794,8 @@ def _fetch_container_logs_for_pod(
                 prev_log = v1.read_namespaced_pod_log(**prev_kwargs)
                 lines.append(f"[container: {container_name} — previous run]")
                 lines.append(prev_log if prev_log else "(empty)")
+                if prev_log and raw_logs is not None:
+                    raw_logs.append(prev_log)
             except Exception:
                 pass
     return lines
@@ -789,23 +818,13 @@ def fetch_logs_by_selector(
     Returns:
         Formatted string with pod logs or error message
     """
-    lines = []
     try:
         pod_list = v1.list_namespaced_pod(
             namespace=namespace, label_selector=label_selector, _request_timeout=30
         )
         if not pod_list.items:
             return f"[No pods found with label selector {label_selector!r} in namespace {namespace!r}]"
-        lines.append(f"Pod logs for {label_selector!r} ({len(pod_list.items)} pod(s)):")
-        for pod in pod_list.items:
-            pod_name = pod.metadata.name
-            phase = pod.status.phase if pod.status else "unknown"
-            lines.append(f"\n--- Pod: {pod_name} (phase: {phase}) ---")
-            lines.extend(
-                _fetch_container_logs_for_pod(
-                    v1, namespace, pod_name, pod, tail_lines=tail_lines
-                )
-            )
+        pod_logs = fetch_logs_from_pods(v1, namespace, pod_list.items, tail_lines=tail_lines)
+        return f"Pod logs for {label_selector!r} ({len(pod_list.items)} pod(s)):\n{pod_logs}"
     except Exception as e:
         return f"[Could not fetch pod logs for {label_selector!r}: {e}]"
-    return "\n".join(lines)
