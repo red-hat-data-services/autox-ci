@@ -22,6 +22,13 @@ _INDEXING_CONFIGS_JSON_PATH = Path(
     or (Path(__file__).parent / "indexing_test_configs.json")
 )
 
+_DIRECT_MODEL_SECRET_FIELDS = (
+    "embedding_model_secret_name",
+    "generation_model_secret_name",
+)
+_INDEXING_EMBEDDING_MODEL_ID_ENV = "AUTORAG_INDEXING_EMBEDDING_MODEL_ID"
+_INDEXING_DIRECT_EMBEDDING_MODEL_ID_ENV = "AUTORAG_INDEXING_DIRECT_EMBEDDING_MODEL_ID"
+
 
 def _resolve_model_list(value: str | list[str] | None, env_name: str) -> list[str] | None:
     """Resolve a model-list field to a ``list[str]`` for KFP submission.
@@ -85,6 +92,7 @@ class AutoRAGTestConfig:
         tags: Optional list of tags for filtering (e.g. ["smoke", "positive"]).
             Use AUTORAG_FUNCTIONAL_TESTS_TAGS to run only configs that have all of the given tags.
         expected_result: "pass" or "fail" — whether the pipeline run should succeed.
+        use_direct_models: Use role-specific OpenAI-compatible model Secrets.
         embedding_models: Embedding model IDs for the search space. Required by the
             MaaS pipeline. A JSON list, or the sentinel "env" to read a JSON array /
             comma-separated list from AUTORAG_EMBEDDING_MODELS.
@@ -100,6 +108,8 @@ class AutoRAGTestConfig:
         test_data_key: Path to the benchmark JSON within the test-data bucket.
         optimization_metric: Metric to optimize (e.g. "faithfulness").
         run_notebook: Whether to execute the generated notebooks in Kubernetes Jobs.
+        expected_failing_task: KFP display name of the task expected to fail.
+        expected_error: Message expected from the failed task or failed-pod logs.
 
     The vector-store backend is auto-detected from the secret named by
     ``db_secret_name`` (MILVUS_*, PGVECTOR_*, or NEO4J_* keys). Scenarios use
@@ -123,6 +133,13 @@ class AutoRAGTestConfig:
     run_notebook: bool = False
     db_secret_name: str | None = None
     db_secret_name_env: str | None = None
+    use_direct_models: bool = False
+    expected_failing_task: str | None = None
+    expected_error: str | None = None
+
+    def missing_model_env_vars(self, base_config: dict) -> list[str]:
+        fields = _DIRECT_MODEL_SECRET_FIELDS if self.use_direct_models else ("maas_secret_name",)
+        return [field.upper() for field in fields if not base_config.get(field)]
 
     def get_pipeline_arguments(self, base_config: dict) -> dict[str, Any]:
         """Build pipeline arguments dict by merging base config with overrides.
@@ -143,7 +160,7 @@ class AutoRAGTestConfig:
             "test_data_bucket_name": base_config["test_data_bucket_name"],
             "input_data_secret_name": base_config["input_data_secret_name"],
             "input_data_bucket_name": base_config["input_data_bucket_name"],
-            "maas_secret_name": base_config["maas_secret_name"],
+            "maas_secret_name": "" if self.use_direct_models else base_config["maas_secret_name"],
             "db_secret_name": _resolve_db_secret_name(
                 base_config, self.db_secret_name, self.db_secret_name_env
             ),
@@ -151,6 +168,9 @@ class AutoRAGTestConfig:
             "input_data_keys": list(self.input_data_keys or []),
             "optimization_metric": self.optimization_metric or "",
         }
+
+        if self.use_direct_models:
+            arguments.update({field: base_config[field] for field in _DIRECT_MODEL_SECRET_FIELDS})
 
         if self.optimization_max_rag_patterns is not None:
             arguments["optimization_max_rag_patterns"] = self.optimization_max_rag_patterns
@@ -223,8 +243,10 @@ class IndexingTestConfig:
         description: Human-readable summary of the test scenario.
         tags: Optional list of tags for filtering (e.g. ["smoke", "indexing"]).
         expected_result: "pass" or "fail" — whether the pipeline run should succeed.
-        embedding_model_id: Embedding model ID served by MaaS. Use "env" to read from
-            the ``AUTORAG_INDEXING_EMBEDDING_MODEL_ID`` env var.
+        embedding_model_id: Model ID served by the embedding endpoint. Use "env" to read from
+            ``AUTORAG_INDEXING_DIRECT_EMBEDDING_MODEL_ID`` for direct scenarios or
+            ``AUTORAG_INDEXING_EMBEDDING_MODEL_ID`` for MaaS scenarios.
+        use_direct_models: Use the direct embedding Secret for vector indexing.
         foundation_model_id: Generation model ID used by Neo4j graph extraction. Use
             "env" to read ``AUTORAG_INDEXING_FOUNDATION_MODEL_ID``.
         graph_extraction_config: Neo4j graph-extraction settings. Ignored by other stores.
@@ -268,6 +290,18 @@ class IndexingTestConfig:
     expected_vector_provider: str | None = None
     db_secret_name: str | None = None
     db_secret_name_env: str | None = None
+    use_direct_models: bool = False
+
+    def missing_model_env_vars(self, base_config: dict) -> list[str]:
+        if not self.use_direct_models:
+            return [] if base_config.get("maas_secret_name") else ["MAAS_SECRET_NAME"]
+
+        settings = {
+            "EMBEDDING_MODEL_SECRET_NAME": base_config.get("embedding_model_secret_name"),
+        }
+        if self.embedding_model_id == "env":
+            settings[_INDEXING_DIRECT_EMBEDDING_MODEL_ID_ENV] = os.getenv(_INDEXING_DIRECT_EMBEDDING_MODEL_ID_ENV)
+        return [name for name, value in settings.items() if not (value or "").strip()]
 
     def get_pipeline_arguments(self, base_config: dict) -> dict[str, Any]:
         """Build pipeline arguments dict by merging base config with per-scenario overrides.
@@ -279,16 +313,19 @@ class IndexingTestConfig:
             Pipeline arguments dict ready for KFP submission.
 
         Raises:
-            EnvironmentError: When embedding_model_id is "env" and
-                AUTORAG_INDEXING_EMBEDDING_MODEL_ID is not set.
+            EnvironmentError: When embedding_model_id is "env" and the model ID
+                environment variable for the scenario's mode is unset or blank.
         """
         embedding_model_id = self.embedding_model_id
         if embedding_model_id == "env":
-            embedding_model_id = os.getenv("AUTORAG_INDEXING_EMBEDDING_MODEL_ID")
-            if embedding_model_id is None:
+            env_name = (
+                _INDEXING_DIRECT_EMBEDDING_MODEL_ID_ENV if self.use_direct_models else _INDEXING_EMBEDDING_MODEL_ID_ENV
+            )
+            embedding_model_id = (os.getenv(env_name) or "").strip()
+            if not embedding_model_id:
                 raise EnvironmentError(
-                    "AUTORAG_INDEXING_EMBEDDING_MODEL_ID env variable must be set "
-                    "for indexing pipeline tests that use embedding_model_id: \"env\"."
+                    f"{env_name} env variable must be set "
+                    'for indexing pipeline tests that use embedding_model_id: "env".'
                 )
 
         foundation_model_id = self.foundation_model_id
@@ -301,7 +338,7 @@ class IndexingTestConfig:
                 )
 
         arguments: dict[str, Any] = {
-            "maas_secret_name": base_config["maas_secret_name"],
+            "maas_secret_name": "" if self.use_direct_models else base_config["maas_secret_name"],
             "db_secret_name": _resolve_db_secret_name(
                 base_config, self.db_secret_name, self.db_secret_name_env
             ),
@@ -310,6 +347,8 @@ class IndexingTestConfig:
             "input_data_bucket_name": base_config["input_data_bucket_name"],
             "input_data_keys": list(self.input_data_keys or []),
         }
+        if self.use_direct_models:
+            arguments["embedding_model_secret_name"] = base_config["embedding_model_secret_name"]
         if self.collection_name is not None:
             arguments["collection_name"] = self.collection_name
         if foundation_model_id is not None:

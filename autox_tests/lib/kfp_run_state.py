@@ -2,6 +2,7 @@
 
 import logging
 import time
+from typing import Any
 
 from autox_tests.lib.k8s_utils import get_failed_task_names_from_workflow_nodes
 from autox_tests.lib.settings import parse_timeout_seconds_from_env
@@ -56,12 +57,12 @@ def _failed_tasks_poll_timeout() -> float:
     )
 
 
-def _collect_failed_tasks(run_obj) -> list[str]:
-    """Return user-visible FAILED/ERROR task display names from a finished run object."""
+def _collect_failed_tasks(run_obj) -> dict[str, Any]:
+    """Return failed KFP task details keyed by display name."""
     rd = getattr(run_obj, "run_details", None)
     task_list = getattr(rd, "task_details", None) if rd else None
 
-    failed: list[str] = []
+    failed: dict[str, Any] = {}
     if not task_list:
         return failed
 
@@ -71,7 +72,7 @@ def _collect_failed_tasks(run_obj) -> list[str]:
         if name in _NOISE_TASK_NAMES or name.endswith("-driver"):
             continue
         if state_str in _FAILED_STATES:
-            failed.append(name)
+            failed[name] = task
     return failed
 
 
@@ -82,12 +83,17 @@ def _is_condition_dag_node(name: str) -> bool:
     )
 
 
-def _get_failed_task_names(
-    client, run_id: str, config: dict | None = None
-) -> list[str]:
-    """Return display names of user-visible FAILED/ERROR tasks from a pipeline run.
+def _get_failed_task_names(client, run_id: str, config: dict | None = None) -> list[str]:
+    """Return display names of failed tasks from KFP or the Argo workflow."""
+    return list(_get_failed_tasks(client, run_id, config))
 
-    The list includes DAG nodes (root pipeline, condition groups), which fail whenever a
+
+def _get_failed_tasks(
+    client, run_id: str, config: dict | None = None, *, expected_task: str | None = None
+) -> dict[str, Any]:
+    """Return failed task details keyed by name, using None for Argo-only tasks.
+
+    The result includes conditional DAG nodes from KFP, which fail whenever a
     child does. They are noise in the assertion message but cannot be filtered on
     ``child_tasks``: a leaf container task reports its driver and container-impl pods there
     too, so that check drops every task.
@@ -98,7 +104,8 @@ def _get_failed_task_names(
     failing task as RUNNING or omits it entirely. Rather than give up after a short fixed
     window, poll until at least one failed *leaf* task state has propagated (a
     ``condition-*`` DAG node flipping to FAILED is not enough) or until the deadline
-    (``AUTOX_FAILED_TASKS_POLL_TIMEOUT`` seconds, default 120) expires.
+    (``AUTOX_FAILED_TASKS_POLL_TIMEOUT`` seconds, default 120) expires. When an
+    expected task is given, wait for that task even if other failures have propagated.
 
     When ``config`` is supplied, Argo Workflow node states are also consulted on each
     poll. Argo updates ``Workflow.status.nodes`` independently of the KFP persistence
@@ -111,7 +118,7 @@ def _get_failed_task_names(
     deadline = time.monotonic() + timeout
     attempt = 0
     last_exc: Exception | None = None
-    failed: list[str] = []
+    failed: dict[str, Any] = {}
     run_state = ""
 
     while True:
@@ -123,7 +130,7 @@ def _get_failed_task_names(
             failed = _collect_failed_tasks(run_obj)
         except Exception as exc:
             last_exc = exc
-            failed = []
+            failed = {}
             _logger.warning(
                 "Could not get failed task names for run %s (attempt %d): %s",
                 run_id,
@@ -132,10 +139,12 @@ def _get_failed_task_names(
             )
         else:
             last_exc = None
-            has_leaf_failure = any(
-                not _is_condition_dag_node(name) for name in failed
+            task_reported = (
+                expected_task in failed
+                if expected_task is not None
+                else any(not _is_condition_dag_node(name) for name in failed)
             )
-            if has_leaf_failure or run_state in _TERMINAL_STATES:
+            if task_reported or run_state in _TERMINAL_STATES:
                 return failed
 
         # Consult Argo both after a successful read that still lacks a failed
@@ -146,8 +155,8 @@ def _get_failed_task_names(
             workflow_failed = get_failed_task_names_from_workflow_nodes(
                 config, run_id, logger=_logger
             )
-            if workflow_failed:
-                return workflow_failed
+            if workflow_failed and (expected_task is None or expected_task in workflow_failed):
+                return dict.fromkeys(workflow_failed)
 
         remaining = deadline - time.monotonic()
         if remaining <= 0:
@@ -155,7 +164,7 @@ def _get_failed_task_names(
 
         sleep_for = min(_FAILED_TASKS_POLL_INTERVAL, remaining)
         _logger.debug(
-            "No failed tasks for run %s yet (attempt %d, run_state=%s) — "
+            "No matching failed tasks for run %s yet (attempt %d, run_state=%s) — "
             "polling again in %.0fs (%.0fs of %.0fs budget elapsed)",
             run_id,
             attempt,
@@ -175,6 +184,6 @@ def _get_failed_task_names(
         )
     else:
         _logger.warning(
-            "No failed task states propagated for run %s within %.0fs", run_id, timeout
+            "No matching failed task states propagated for run %s within %.0fs", run_id, timeout
         )
     return failed

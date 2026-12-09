@@ -60,6 +60,16 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
         )
 
 
+def scenario_params(scenarios, env_config):
+    """Skip scenarios with missing model settings before the session uploads datasets."""
+    params = []
+    for scenario in scenarios:
+        missing = scenario.missing_model_env_vars(env_config) if env_config is not None else []
+        marks = [pytest.mark.skip(reason=f"Set {', '.join(missing)} for {scenario.id}")] if missing else []
+        params.append(pytest.param(scenario, id=scenario.id, marks=marks))
+    return params
+
+
 def _parse_json_list(env_name):
     """Parse an env var as a JSON array; return None if unset, raise on invalid JSON."""
     raw = os.environ.get(env_name)
@@ -107,7 +117,6 @@ def get_functional_config():
             t_bucket,
             i_secret,
             i_bucket,
-            maas_secret,
             vector_db_secret,
         ]
     ):
@@ -137,6 +146,8 @@ def get_functional_config():
         "input_data_secret_name": i_secret,
         "input_data_bucket_name": i_bucket,
         "maas_secret_name": maas_secret,
+        "embedding_model_secret_name": (os.environ.get("EMBEDDING_MODEL_SECRET_NAME") or "").strip(),
+        "generation_model_secret_name": (os.environ.get("GENERATION_MODEL_SECRET_NAME") or "").strip(),
         "vector_db_secret_name": vector_db_secret,
         "s3_endpoint": endpoint,
         "s3_access_key": SecretStr(access),
@@ -227,9 +238,7 @@ def get_indexing_functional_config():
     maas_secret = (os.environ.get("MAAS_SECRET_NAME") or "").strip()
     vector_db_secret = (os.environ.get("VECTOR_DB_SECRET_NAME") or "").strip()
 
-    if not all(
-        [base.get("rhoai_token"), i_secret, i_bucket, maas_secret, vector_db_secret]
-    ):
+    if not all([base.get("rhoai_token"), i_secret, i_bucket, vector_db_secret]):
         return None
 
     endpoint = (os.environ.get("ARTIFACTS_AWS_S3_ENDPOINT") or "").strip() or base.get("s3_endpoint")
@@ -248,6 +257,7 @@ def get_indexing_functional_config():
         "input_data_secret_name": i_secret,
         "input_data_bucket_name": i_bucket,
         "maas_secret_name": maas_secret,
+        "embedding_model_secret_name": (os.environ.get("EMBEDDING_MODEL_SECRET_NAME") or "").strip(),
         "vector_db_secret_name": vector_db_secret,
         "s3_endpoint": endpoint,
         "s3_access_key": SecretStr(access),
@@ -404,6 +414,8 @@ def upload_datasets(request: pytest.FixtureRequest):
 
     configs = []
     for item in request.session.items:
+        if item.get_closest_marker("skip") is not None:
+            continue
         callspec = getattr(item, "callspec", None)
         if callspec:
             configs.extend(callspec.params.values())

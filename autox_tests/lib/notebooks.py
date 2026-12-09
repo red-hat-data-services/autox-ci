@@ -324,12 +324,14 @@ def run_notebooks_as_k8s_job(
     config: dict[str, Any],
     secret_names: list[str],
     inject_mock_input: bool = False,
+    direct_model_secrets: dict[str, str] | None = None,
 ) -> None:
     """Execute S3-hosted notebooks sequentially in one ephemeral Job pod.
 
     The Job is enabled only when ``RHOAI_NOTEBOOK_RUNNER_IMAGE`` is set. The
     configured secrets are imported as environment variables, keeping S3, MaaS,
     and vector-store credentials out of the test process and Job command line.
+    Direct model Secrets are mapped by role so their shared key names stay distinct.
 
     Private CAs are supported without disabling TLS verification: set
     ``RHOAI_NOTEBOOK_CA_BUNDLE_CONFIGMAP`` to a ConfigMap whose ``ca-bundle.crt``
@@ -403,6 +405,18 @@ def run_notebooks_as_k8s_job(
             value=os.environ.get("RHOAI_NOTEBOOK_KERNEL_NAME", "python3"),
         ),
     ]
+    for role, secret_name in (direct_model_secrets or {}).items():
+        for key in ("OPENAI_BASE_URL", "OPENAI_MODEL", "OPENAI_API_KEY"):
+            container_env.append(
+                k8s_client.V1EnvVar(
+                    name=f"{role.upper()}_{key}",
+                    value_from=k8s_client.V1EnvVarSource(
+                        secret_key_ref=k8s_client.V1SecretKeySelector(
+                            name=secret_name, key=key, optional=key == "OPENAI_API_KEY"
+                        )
+                    ),
+                )
+            )
     pip_index_url = (os.environ.get(NOTEBOOK_PIP_INDEX_URL_ENV) or "").strip()
     if pip_index_url:
         container_env.append(

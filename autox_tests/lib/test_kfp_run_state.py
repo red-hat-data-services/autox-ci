@@ -104,6 +104,30 @@ def test_gives_up_at_default_deadline(monkeypatch):
     assert client.calls == 25
 
 
+def test_waits_for_expected_failed_task_details(monkeypatch):
+    clock = _install_clock(monkeypatch)
+    expected = "validate-optimization-models"
+    unrelated = "documents-discovery"
+    validator = _task(expected, "FAILED")
+    validator.error = SimpleNamespace(message="invalid model selection")
+    client = _ScriptedClient([
+        _detail("FAILED", [_task(unrelated, "FAILED")]),
+        _detail("FAILED", [validator]),
+    ])
+    monkeypatch.setattr(
+        kfp_run_state, "get_failed_task_names_from_workflow_nodes",
+        lambda config, run_id, logger: [unrelated],
+    )
+
+    result = kfp_run_state._get_failed_tasks(
+        client, "run-expected", config={"rhoai_project": "ns"}, expected_task=expected
+    )
+
+    assert result == {expected: validator}
+    assert client.calls == 2
+    assert clock.now == pytest.approx(5.0)
+
+
 def test_honours_poll_timeout_env(monkeypatch):
     clock = _install_clock(monkeypatch)
     monkeypatch.setenv(kfp_run_state.FAILED_TASKS_POLL_TIMEOUT_ENV, "10")

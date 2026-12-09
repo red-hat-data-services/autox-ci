@@ -6,9 +6,10 @@ import secrets
 from datetime import datetime, timezone
 from pathlib import Path
 
-from autox_tests.lib.kfp_run_state import _get_failed_task_names, _normalize_state  # noqa: F401
+from autox_tests.lib.k8s_utils import append_failed_task_pod_logs_safe
+from autox_tests.lib.kfp_run_state import _get_failed_task_names, _get_failed_tasks, _normalize_state  # noqa: F401
 from autox_tests.lib.notebooks import run_notebooks_as_k8s_job
-from autox_tests.lib.s3_data import upload_file_to_s3
+from autox_tests.lib.s3_data import read_s3_json, upload_file_to_s3
 
 logger = logging.getLogger(__name__)
 
@@ -38,8 +39,7 @@ def _run_pipeline_and_wait(client, pipeline_target, arguments, timeout):
 def _collect_failure_details(client, run_id, config=None):
     """Collect failure details from a failed pipeline run via the Kubernetes API.
 
-    Uses the Kubernetes client to find pods for failed pipeline tasks (via Tekton
-    labels such as ``tekton.dev/pipelineTask``) and fetches their logs. Task-level
+    Uses the Kubernetes client to find failed pods in the run and fetches their logs. Task-level
     metadata is still pulled from the KFP v2 API for context.
 
     Args:
@@ -101,10 +101,7 @@ def _collect_failure_details(client, run_id, config=None):
     except Exception as e:
         lines.append(f"\n[Could not fetch run details from KFP API: {e}]")
 
-    # Fetch logs from failed pods only (Tekton-backed managed pipelines)
     if config:
-        from autox_tests.lib.k8s_utils import append_failed_task_pod_logs_safe
-
         append_failed_task_pod_logs_safe(
             lines,
             run_id,
@@ -115,6 +112,30 @@ def _collect_failure_details(client, run_id, config=None):
 
     lines.append("=" * 80)
     return "\n".join(lines)
+
+
+def _assert_expected_task_failure(client, run_id, config, *, task_name, error_message):
+    """Require the named task to fail and verify its validation message."""
+    failed_tasks = _get_failed_tasks(client, run_id, config=config, expected_task=task_name)
+    assert task_name in failed_tasks, (
+        f"Run {run_id} expected {task_name} to fail. Failed tasks: {list(failed_tasks)}"
+    )
+    error = getattr(failed_tasks[task_name], "error", None)
+    task_error = (getattr(error, "message", None) or str(error)) if error else ""
+    if not error_message or error_message in task_error:
+        logger.info("Run %s failed in %s: %s", run_id, task_name, task_error)
+        return
+
+    lines: list[str] = []
+    task_logs = append_failed_task_pod_logs_safe(
+        lines, run_id, config, list(failed_tasks), task_name=task_name, logger=logger
+    )
+    pod_diagnostics = "\n".join(lines)
+    logger.info("%s", pod_diagnostics)
+    assert any(error_message in log for log in task_logs), (
+        f"Run {run_id} expected {error_message!r} from {task_name}. "
+        f"KFP task error: {task_error or '(none)'}\n{pod_diagnostics}"
+    )
 
 
 def _validate_artifacts_in_s3(s3_client, bucket, prefix):
@@ -424,7 +445,13 @@ def _pick_best_pattern_notebooks(s3_client, bucket, artifacts):
 
 
 def _download_and_execute_notebooks(
-    s3_client, bucket, notebook_keys, *, config, db_secret_name: str
+    s3_client,
+    bucket,
+    notebook_keys,
+    *,
+    config,
+    db_secret_name: str,
+    direct_model_secrets: dict[str, str] | None = None,
 ):
     """Execute generated notebooks sequentially in one Kubernetes Job pod.
 
@@ -434,6 +461,7 @@ def _download_and_execute_notebooks(
         notebook_keys: List of S3 keys pointing to .ipynb files.
         config: Functional-test configuration used to inject S3 and MaaS secrets.
         db_secret_name: Scenario-selected database secret injected into the Job.
+        direct_model_secrets: Secret names keyed by model role for direct endpoints.
 
     Raises:
         AssertionError: If any notebook fails execution.
@@ -445,10 +473,41 @@ def _download_and_execute_notebooks(
         config=config,
         secret_names=[
             str(config.get("s3_secret_name") or config.get("input_data_secret_name") or ""),
-            str(config.get("maas_secret_name") or ""),
+            "" if direct_model_secrets else str(config.get("maas_secret_name") or ""),
             db_secret_name,
         ],
         inject_mock_input=True,
+        direct_model_secrets=direct_model_secrets,
+    )
+
+
+def _validate_direct_model_pattern(s3_client, bucket, indexing_key, inference_key, model_secrets):
+    """Check the model bindings and indexing blueprint for the selected notebooks."""
+    directory = indexing_key.removesuffix("/indexing.ipynb")
+    assert indexing_key == f"{directory}/indexing.ipynb" and inference_key == f"{directory}/inference.ipynb", (
+        f"Expected both notebooks in one pattern directory, got {indexing_key!r} and {inference_key!r}"
+    )
+
+    pattern_key = f"{directory}/pattern.json"
+    pattern = read_s3_json(s3_client, bucket, pattern_key)
+    assert isinstance(pattern, dict), f"Could not read pattern.json from s3://{bucket}/{pattern_key}"
+    for role, secret_name in model_secrets.items():
+        binding = pattern.get("settings", {}).get(role, {}).get("binding") or {}
+        assert binding.get("type") == "direct" and binding.get("secret_name") == secret_name, (
+            f"Expected a direct {role} binding to Secret {secret_name!r} in {pattern_key}. "
+            f"Found type={binding.get('type')!r}, secret_name={binding.get('secret_name')!r}"
+        )
+
+    parameters = pattern.get("indexing", {}).get("pipeline_spec", {}).get("parameters", {})
+    assert parameters.get("embedding_model_secret_name") == model_secrets["embedding"], (
+        f"Expected the indexing blueprint in {pattern_key} to use Secret {model_secrets['embedding']!r}"
+    )
+    assert parameters.get("maas_secret_name", "") == "", (
+        f"Expected maas_secret_name to be absent or empty in the direct indexing blueprint in {pattern_key}"
+    )
+    removed_inputs = {"embedding_model_base_url", "generation_model_base_url"} & parameters.keys()
+    assert not removed_inputs, (
+        f"The indexing blueprint in {pattern_key} contains obsolete inputs {sorted(removed_inputs)}"
     )
 
 
