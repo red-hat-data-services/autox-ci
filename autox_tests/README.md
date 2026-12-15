@@ -13,6 +13,15 @@ Two independent suites live here, each with its own env file, config JSON, and p
 
 ## Running tests (cluster setup)
 
+### Lint
+
+The repository's pre-commit configuration runs Ruff only on Python files in this package:
+
+```bash
+pre-commit install
+pre-commit run ruff --all-files
+```
+
 ### Before the first run
 
 1. **S3 Data Connection (manual, once per namespace)** — In the RHOAI dashboard, create an S3 connection in your project (e.g. name `minio`). Set the same name in `autox_tests/.env.ml` as `RHOAI_TRAIN_S3_SECRET_NAME` (AutoML) or in `autox_tests/.env.rag` as `RHOAI_TEST_S3_SECRET_NAME` / `TEST_DATA_SECRET_NAME` (AutoRAG). Tests only ensure labels on that secret; they do not replace credentials from the UI by default.

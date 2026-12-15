@@ -19,6 +19,7 @@ pyproject.toml          Dependencies, extras, and pytest markers
 
 - Python 3.12+
 - [uv](https://docs.astral.sh/uv/) package manager
+- [pre-commit](https://pre-commit.com/) for the `autox_tests` Ruff checks
 - A RHOAI cluster with Data Science Pipelines enabled
 - Environment variables for cluster access and pipeline parameters (see `.env.*.example` files)
 
@@ -39,6 +40,20 @@ cp autox_tests/.env.rag.example autox_tests/.env.rag
 ```
 
 Git ignores the filled-in `.env.ml` and `.env.rag` files; the `.example` templates remain tracked.
+
+## Code quality
+
+Pre-commit runs Ruff only on Python files under `autox_tests/`. Install the hook after cloning the repository:
+
+```bash
+pre-commit install
+```
+
+Run the configured check manually at any time:
+
+```bash
+pre-commit run ruff --all-files
+```
 
 ## Test runner (`run_tests.sh`)
 
