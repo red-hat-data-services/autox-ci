@@ -1,7 +1,6 @@
 """Shared utilities for AutoRAG functional tests."""
 
 import logging
-import os
 import secrets
 from datetime import datetime, timezone
 from pathlib import Path
