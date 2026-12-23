@@ -19,7 +19,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=7.0"]
+dev = ["pytest>=7.0", "pyarrow>=12.0.0"]
 compare = ["streamlit>=1.30", "plotly>=5.18"]
 datasets = [
     "huggingface-hub>=0.20.0",
